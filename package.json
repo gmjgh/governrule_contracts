@@ -1,0 +1,9 @@
+{
+  "name": "governance-nft-contracts",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Master NFT governance contracts using Solidity ^0.8.26 and OpenZeppelin Contracts v5.x.",
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.0.0"
+  }
+}

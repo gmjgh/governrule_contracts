@@ -1,0 +1,45 @@
+# macOS / editor noise
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.keystore
+
+# Node / package manager artifacts
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Foundry build and runtime artifacts
+out/
+cache/
+broadcast/
+coverage/
+lcov.info
+
+# Other Solidity tool outputs
+artifacts/
+typechain/
+typechain-types/
+
+# Local dependency checkouts.
+# Reinstall with: forge install OpenZeppelin/openzeppelin-contracts@v5.0.2 --no-git --shallow
+lib/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.log
