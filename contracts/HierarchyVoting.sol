@@ -2,9 +2,18 @@
 pragma solidity ^0.8.26;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
+import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {IHierarchyVotingRules} from "./interfaces/IHierarchyVotingRules.sol";
+import {IHierarchyVotingDelay} from "./interfaces/IHierarchyVotingDelay.sol";
 
-contract HierarchyVoting is ReentrancyGuard {
+/// @notice Generic propose / vote / execute engine for hierarchy-aware structures.
+/// @dev Gasless use: a voter can sign a ballot (EIP-712, `castVoteBySig`) that anyone relays, or send any call
+/// through the trusted ERC-2771 forwarder. Rule contracts may implement IHierarchyVotingDelay to open voting later
+/// than proposal creation.
+contract HierarchyVoting is ReentrancyGuard, EIP712, Nonces, ERC2771Context {
     enum ProposalState {
         Pending,
         Active,
@@ -56,6 +65,9 @@ contract HierarchyVoting is ReentrancyGuard {
     uint256 public constant ABSTAIN = 2;
     uint256 public constant BPS_DENOMINATOR = 10_000;
 
+    bytes32 public constant BALLOT_TYPEHASH =
+        keccak256("Ballot(uint256 proposalId,uint8 support,address voter,uint256 nonce,string reason)");
+
     uint256 private _nextProposalId = 1;
 
     mapping(uint256 proposalId => Proposal) public proposals;
@@ -88,9 +100,18 @@ contract HierarchyVoting is ReentrancyGuard {
     error NotProposer();
     error InvalidExecutionValue(uint256 expected, uint256 actual);
 
+    error InvalidSignature();
+
+    constructor(address trustedForwarder) EIP712("HierarchyVoting", "1") ERC2771Context(trustedForwarder) {}
+
     receive() external payable {}
 
+    function proposalCount() external view returns (uint256) {
+        return _nextProposalId - 1;
+    }
+
     function propose(ProposeInput calldata input) external returns (uint256 proposalId) {
+        address proposer = _msgSender();
         if (
             input.targets.length == 0 || input.targets.length != input.values.length
                 || input.targets.length != input.calldatas.length
@@ -100,7 +121,7 @@ contract HierarchyVoting is ReentrancyGuard {
         if (
             !input.rules.validateProposal(
                 IHierarchyVotingRules.ProposalValidation({
-                    proposer: msg.sender,
+                    proposer: proposer,
                     structure: input.structure,
                     contextId: input.contextId,
                     actionId: input.actionId,
@@ -119,13 +140,13 @@ contract HierarchyVoting is ReentrancyGuard {
 
         proposalId = _nextProposalId++;
         Proposal storage proposal = proposals[proposalId];
-        proposal.proposer = msg.sender;
+        proposal.proposer = proposer;
         proposal.structure = input.structure;
         proposal.rules = input.rules;
         proposal.contextId = input.contextId;
         proposal.actionId = input.actionId;
-        proposal.voteStart = uint64(block.timestamp);
-        proposal.voteEnd = uint64(block.timestamp) + period;
+        proposal.voteStart = uint64(block.timestamp) + _votingDelay(input);
+        proposal.voteEnd = proposal.voteStart + period;
         proposal.snapshotBlock = block.number == 0 ? 0 : uint64(block.number - 1);
         proposal.quorumVotes = input.rules.quorumVotes(input.structure, input.contextId, input.actionId);
         proposal.approvalThresholdBps = thresholdBps;
@@ -140,7 +161,7 @@ contract HierarchyVoting is ReentrancyGuard {
 
         emit ProposalCreated(
             proposalId,
-            msg.sender,
+            proposer,
             input.structure,
             address(input.rules),
             input.contextId,
@@ -153,13 +174,35 @@ contract HierarchyVoting is ReentrancyGuard {
     }
 
     function castVote(uint256 proposalId, uint8 support, string calldata reason) external returns (uint256 weight) {
+        return _castVote(proposalId, support, _msgSender(), reason);
+    }
+
+    /// @notice Relay a ballot signed by `voter`. Works for plain keys and ERC-1271 smart accounts.
+    function castVoteBySig(
+        uint256 proposalId,
+        uint8 support,
+        address voter,
+        string calldata reason,
+        bytes calldata signature
+    ) external returns (uint256 weight) {
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(BALLOT_TYPEHASH, proposalId, support, voter, _useNonce(voter), keccak256(bytes(reason))))
+        );
+        if (!SignatureChecker.isValidSignatureNow(voter, digest, signature)) revert InvalidSignature();
+        return _castVote(proposalId, support, voter, reason);
+    }
+
+    function _castVote(uint256 proposalId, uint8 support, address voter, string calldata reason)
+        internal
+        returns (uint256 weight)
+    {
         Proposal storage proposal = proposals[proposalId];
         if (state(proposalId) != ProposalState.Active) revert ProposalNotActive();
         if (support > ABSTAIN) revert InvalidVote();
-        if (hasVoted[proposalId][msg.sender]) revert AlreadyVoted();
+        if (hasVoted[proposalId][voter]) revert AlreadyVoted();
         if (
             !proposal.rules.canVote(
-                msg.sender,
+                voter,
                 proposal.structure,
                 proposal.contextId,
                 proposal.actionId,
@@ -170,7 +213,7 @@ contract HierarchyVoting is ReentrancyGuard {
         }
 
         weight = proposal.rules.votingPower(
-            msg.sender,
+            voter,
             proposal.structure,
             proposal.contextId,
             proposal.actionId,
@@ -178,7 +221,7 @@ contract HierarchyVoting is ReentrancyGuard {
         );
         if (weight == 0) revert NoVotingPower();
 
-        hasVoted[proposalId][msg.sender] = true;
+        hasVoted[proposalId][voter] = true;
         if (support == AGAINST) {
             proposal.againstVotes += weight;
         } else if (support == FOR) {
@@ -187,7 +230,7 @@ contract HierarchyVoting is ReentrancyGuard {
             proposal.abstainVotes += weight;
         }
 
-        emit VoteCast(proposalId, msg.sender, support, weight, reason);
+        emit VoteCast(proposalId, voter, support, weight, reason);
     }
 
     function execute(uint256 proposalId) external payable nonReentrant {
@@ -209,7 +252,7 @@ contract HierarchyVoting is ReentrancyGuard {
 
     function cancel(uint256 proposalId) external {
         Proposal storage proposal = proposals[proposalId];
-        if (msg.sender != proposal.proposer) revert NotProposer();
+        if (_msgSender() != proposal.proposer) revert NotProposer();
         if (proposal.executed || proposal.canceled) revert InvalidProposal();
 
         proposal.canceled = true;
@@ -229,6 +272,15 @@ contract HierarchyVoting is ReentrancyGuard {
         if (block.timestamp <= proposal.voteEnd) return ProposalState.Active;
         if (!_quorumReached(proposal) || !_voteSucceeded(proposal)) return ProposalState.Defeated;
         return ProposalState.Succeeded;
+    }
+
+    function _votingDelay(ProposeInput calldata input) internal view returns (uint64) {
+        try IHierarchyVotingDelay(address(input.rules)).votingDelay(input.structure, input.contextId, input.actionId)
+        returns (uint64 delay) {
+            return delay;
+        } catch {
+            return 0;
+        }
     }
 
     function _quorumReached(Proposal storage proposal) internal view returns (bool) {

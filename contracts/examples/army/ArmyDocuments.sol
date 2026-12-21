@@ -3,7 +3,7 @@ pragma solidity ^0.8.26;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {UkrainianArmyRanks} from "../army/UkrainianArmyRanks.sol";
+import {UkrainianArmyRanks} from "./UkrainianArmyRanks.sol";
 
 abstract contract ArmyDocumentAccess is Ownable {
     UkrainianArmyRanks public immutable army;

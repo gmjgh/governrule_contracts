@@ -2,8 +2,8 @@
 pragma solidity ^0.8.26;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {IHierarchyVotingRules} from "../interfaces/IHierarchyVotingRules.sol";
-import {MasterAccessNFT} from "../MasterAccessNFT.sol";
+import {IHierarchyVotingRules} from "../../interfaces/IHierarchyVotingRules.sol";
+import {MasterAccessNFT} from "../../MasterAccessNFT.sol";
 import {UkrainianArmyRanks} from "./UkrainianArmyRanks.sol";
 
 contract ArmyHierarchyVotingRules is Ownable, IHierarchyVotingRules {

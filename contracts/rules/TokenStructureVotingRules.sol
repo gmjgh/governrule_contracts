@@ -4,8 +4,15 @@ pragma solidity ^0.8.26;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IHierarchyTokenStructure} from "../interfaces/IHierarchyTokenStructure.sol";
 import {IHierarchyVotingRules} from "../interfaces/IHierarchyVotingRules.sol";
+import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenStructureSnapshots.sol";
+import {IHierarchyVotingDelay} from "../interfaces/IHierarchyVotingDelay.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
-contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
+/// @notice Configurable rulebook for any structure implementing IHierarchyTokenStructure.
+/// @dev When the structure also implements IHierarchyTokenStructureSnapshots (announced through ERC-165),
+/// eligibility, weights and the quorum base are read at the proposal's snapshot block. Otherwise the live values
+/// are used, which lets membership changes during a vote affect it; prefer snapshot-aware structures.
+contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchyVotingDelay {
     struct RuleConfig {
         bool exists;
         bool restrictTargets;
@@ -19,11 +26,14 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
     uint256 public constant BPS_DENOMINATOR = 10_000;
 
     IHierarchyTokenStructure public immutable structureToken;
+    bool public immutable snapshotAware;
+    mapping(bytes32 actionId => uint64) public votingDelays;
     mapping(bytes32 actionId => RuleConfig) public ruleConfigs;
     mapping(bytes32 actionId => mapping(address target => bool)) public allowedTargets;
     mapping(bytes32 actionId => mapping(address target => mapping(bytes4 selector => bool))) public allowedTargetSelectors;
 
     event RuleConfigured(bytes32 indexed actionId, RuleConfig config);
+    event VotingDelaySet(bytes32 indexed actionId, uint64 delay);
     event ActionTargetSet(bytes32 indexed actionId, address indexed target, bool allowed);
     event ActionTargetSelectorSet(bytes32 indexed actionId, address indexed target, bytes4 indexed selector, bool allowed);
 
@@ -32,6 +42,17 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
     constructor(IHierarchyTokenStructure structureToken_, address initialOwner) Ownable(initialOwner) {
         if (address(structureToken_) == address(0)) revert InvalidConfiguration();
         structureToken = structureToken_;
+        snapshotAware = _supportsSnapshots(address(structureToken_));
+    }
+
+    function setVotingDelay(bytes32 actionId, uint64 delay) external onlyOwner {
+        votingDelays[actionId] = delay;
+        emit VotingDelaySet(actionId, delay);
+    }
+
+    function votingDelay(address structure, bytes32, bytes32 actionId) external view returns (uint64) {
+        if (structure != address(structureToken)) return 0;
+        return votingDelays[actionId];
     }
 
     function configureRule(bytes32 actionId, RuleConfig calldata config) external onlyOwner {
@@ -77,7 +98,10 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
         RuleConfig memory config = ruleConfigs[actionId];
         if (!config.exists) return type(uint256).max;
 
-        uint256 totalWeight = structureToken.totalVotingWeight(contextId);
+        // Called by HierarchyVoting at proposal time; the snapshot is the previous block.
+        uint256 totalWeight = snapshotAware && block.number > 0
+            ? IHierarchyTokenStructureSnapshots(address(structureToken)).totalVotingWeightAt(contextId, block.number - 1)
+            : structureToken.totalVotingWeight(contextId);
         if (totalWeight == 0) return 1;
 
         uint256 quorum = (totalWeight * config.quorumBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
@@ -122,10 +146,13 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
         address structure,
         bytes32 contextId,
         bytes32 actionId,
-        uint64
+        uint64 snapshotBlock
     ) external view returns (bool) {
-        return structure == address(structureToken) && ruleConfigs[actionId].exists
-            && structureToken.hasMember(voter, contextId);
+        if (structure != address(structureToken) || !ruleConfigs[actionId].exists) return false;
+        if (snapshotAware) {
+            return IHierarchyTokenStructureSnapshots(address(structureToken)).hasMemberAt(voter, contextId, snapshotBlock);
+        }
+        return structureToken.hasMember(voter, contextId);
     }
 
     function votingPower(
@@ -133,10 +160,25 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules {
         address structure,
         bytes32 contextId,
         bytes32 actionId,
-        uint64
+        uint64 snapshotBlock
     ) external view returns (uint256) {
         if (structure != address(structureToken) || !ruleConfigs[actionId].exists) return 0;
+        if (snapshotAware) {
+            return IHierarchyTokenStructureSnapshots(address(structureToken)).memberVotingWeightAt(
+                voter, contextId, snapshotBlock
+            );
+        }
         return structureToken.memberVotingWeight(voter, contextId);
+    }
+
+    function _supportsSnapshots(address structure) internal view returns (bool) {
+        try IERC165(structure).supportsInterface(type(IHierarchyTokenStructureSnapshots).interfaceId) returns (
+            bool supported
+        ) {
+            return supported;
+        } catch {
+            return false;
+        }
     }
 
     function _selector(bytes calldata callData) internal pure returns (bytes4 selector) {

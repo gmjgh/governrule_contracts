@@ -1,12 +1,47 @@
 # Governance NFT Contracts
 
-Solidity `^0.8.26` contracts built around OpenZeppelin Contracts v5.x.
+Solidity `^0.8.26` contracts built around OpenZeppelin Contracts v5.x. They are the contract layer of the
+Universitas chain: a governing and ruling set of contracts for any organisation, with a multi-institute technical
+university as the worked example and an army hierarchy as a second example.
+
+## Build and test
+
+```bash
+npm ci
+git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
+forge build
+forge test
+```
+
+Local deployment of the university example (anvil or a Universitas node):
+
+```bash
+forge script script/DeployUniversity.s.sol --rpc-url $RPC --broadcast --gas-estimate-multiplier 200 --private-key $KEY
+```
+
+## Layout
+
+| Path | What it holds |
+| --- | --- |
+| `contracts/HierarchyVoting.sol` | Generic propose / vote / execute engine with voting delay, EIP-712 ballots (`castVoteBySig`) and an ERC-2771 trusted forwarder for gasless use |
+| `contracts/rules/TokenStructureVotingRules.sol` | Configurable rulebook; reads membership at the proposal snapshot when the structure supports it |
+| `contracts/structure/OrgStructure.sol` | Generic organisation tree with checkpointed membership, membership groups and group quotas (for example 75 / 10 / 15) |
+| `contracts/elections/MultiRoundElection.sol` | Candidate elections: turnout check, round 1 against the whole electorate, runoff of the top two against votes cast, open or commit-reveal ballots |
+| `contracts/chain/GasExemptionRegistry.sol` | Accounts that may transact at gas price 0 on Universitas; read by the Besu fork |
+| `contracts/chain/ValidatorRegistry.sol` | Open validator applications with a stake in native uCredit, admitted by vote; `getValidators()` for QBFT contract-based validator selection |
+| `contracts/examples/university/` | Reference university model (units, groups, quotas, actions) |
+| `contracts/examples/army/` | Army ranks, rules, bureaucracy and document registries |
+| `script/DeployUniversity.s.sol` | Deploys the whole university example |
+
+uCredit is the chain's native coin (like ETH), defined in the Universitas genesis file, not a token contract.
+
+`contracts/GovernanceSuiteRemix.sol` is the older flattened copy for Remix and does not include the changes above yet.
 
 ## Contracts
 
 - `MasterAccessNFT`: ERC-721 + `ERC721Votes` master access tokens. The owner or the configured governor can add supported governance structures, mint global master tokens, and mint structure-scoped master tokens.
 - `MasterGovernor`: OpenZeppelin Governor using the master NFTs as voting power.
-- `HierarchyVoting`: reusable proposal/vote/execute contract for hierarchy-aware token structures.
+- `HierarchyVoting`: reusable proposal/vote/execute contract for hierarchy-aware token structures. Constructor takes the trusted forwarder (`address(0)` for none).
 - `IHierarchyVotingRules`: rule interface used by each hierarchy to define proposer eligibility, voter eligibility, voting power, quorum, approval threshold, and voting period.
 - `TokenStructureVotingRules`: configurable generic rules for any token structure implementing `IHierarchyTokenStructure`.
 - `UkrainianArmyRanks`: a scoped governance structure whose top ranks are assigned by eligible master-token holders. Officers can assign lower ranks. Rank NFTs are non-transferable credentials.
@@ -20,7 +55,7 @@ Solidity `^0.8.26` contracts built around OpenZeppelin Contracts v5.x.
 2. Deploy `MasterGovernor(masterAccess, votingDelay, votingPeriod, proposalThreshold, quorumNumerator)`.
 3. Call `masterAccess.setGovernor(governor)`.
 4. Deploy `UkrainianArmyRanks(masterAccess, initialOwner)`.
-5. Deploy `HierarchyVoting`.
+5. Deploy `HierarchyVoting(trustedForwarder)`.
 6. Call `masterAccess.setGovernanceExecutor(hierarchyVoting, true)` if hierarchy votes should mint/burn master NFTs.
 7. Call `armyRanks.setGovernanceExecutor(hierarchyVoting, true)` if hierarchy votes should assign/revoke army ranks.
 8. Deploy `ArmyHierarchyVotingRules(armyRanks, masterAccess, initialOwner)`.
