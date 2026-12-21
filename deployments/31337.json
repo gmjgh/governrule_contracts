@@ -1,0 +1,14 @@
+{
+  "chainId": 31337,
+  "deployedAtBlock": 0,
+  "elections": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+  "forwarder": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+  "gasExemptionRegistry": "0x9A676e781A523b5d0C0e43731313A708CB607508",
+  "hierarchyVoting": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+  "mandates": "0x0DCd1Bf9A1b36cE34237eEaFef220932846BCD82",
+  "moduleRegistry": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+  "orgStructure": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+  "records": "0xB7f8BC63BbcaD18155201308C8f3540b07f84F5e",
+  "validatorRegistry": "0x0B306BF915C4d645ff596e518fAf3F9669b97016",
+  "votingRules": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853"
+}

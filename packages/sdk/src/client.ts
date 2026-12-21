@@ -1,0 +1,412 @@
+import {
+  createPublicClient,
+  http,
+  encodeFunctionData,
+  hexToString,
+  type Address,
+  type Chain,
+  type Hex,
+  type PublicClient,
+} from "viem";
+import {
+  ModuleRegistryAbi,
+  OrgStructureAbi,
+  HierarchyVotingAbi,
+  TokenStructureVotingRulesAbi,
+  MultiRoundElectionAbi,
+  RecordRegistryAbi,
+  MandateRegistryAbi,
+  GasExemptionRegistryAbi,
+  ValidatorRegistryAbi,
+  ERC2771ForwarderAbi,
+} from "./abis/index.js";
+import type { Deployment } from "./deployment.js";
+
+export const ProposalStates = ["Pending", "Active", "Defeated", "Succeeded", "Executed", "Canceled"] as const;
+export const ElectionStatuses = ["None", "Active", "Decided", "Failed", "Canceled"] as const;
+export const ElectionFailReasons = ["None", "LowTurnout", "NoMajority", "TieForRunoff", "NoCandidates"] as const;
+export const VoteSupport = { against: 0, for: 1, abstain: 2 } as const;
+
+export function universitasChain(chainId: number, rpcUrl: string): Chain {
+  return {
+    id: chainId,
+    name: "Universitas",
+    nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 },
+    rpcUrls: { default: { http: [rpcUrl] } },
+  };
+}
+
+export interface UniversitasClientOptions {
+  rpcUrl: string;
+  deployment: Deployment;
+}
+
+/**
+ * Reads the organisation straight from the chain. Every method is a view call or a log query;
+ * nothing is cached or stored elsewhere, so what you get is what the chain says now.
+ */
+export class UniversitasClient {
+  readonly publicClient: PublicClient;
+  readonly deployment: Deployment;
+
+  constructor(options: UniversitasClientOptions) {
+    this.deployment = options.deployment;
+    this.publicClient = createPublicClient({
+      chain: universitasChain(options.deployment.chainId, options.rpcUrl),
+      transport: http(options.rpcUrl),
+    }) as PublicClient;
+  }
+
+  private read<T>(address: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []): Promise<T> {
+    return this.publicClient.readContract({ address, abi, functionName, args } as never) as Promise<T>;
+  }
+
+  // ---------------------------------------------------------------- chain
+
+  async chainInfo() {
+    const [chainId, blockNumber] = await Promise.all([this.publicClient.getChainId(), this.publicClient.getBlockNumber()]);
+    return { chainId, blockNumber, nativeCurrency: "uCredit" };
+  }
+
+  // ---------------------------------------------------------------- modules
+
+  async modules() {
+    const ids = await this.read<Hex[]>(this.deployment.moduleRegistry, ModuleRegistryAbi, "moduleIds");
+    return Promise.all(
+      ids.map(async (moduleId) => {
+        const m = await this.read<{ implementation: Address; version: number; active: boolean; kind: string; metadataURI: string }>(
+          this.deployment.moduleRegistry,
+          ModuleRegistryAbi,
+          "getModule",
+          [moduleId],
+        );
+        return { id: moduleId, ...m };
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- structure
+
+  async unit(unitId: Hex) {
+    const u = await this.read<{ parent: Hex; kind: number; exists: boolean; active: boolean; name: string; metadataURI: string }>(
+      this.deployment.orgStructure,
+      OrgStructureAbi,
+      "getUnit",
+      [unitId],
+    );
+    if (!u.exists) return null;
+    const [kindName, memberCount, children] = await Promise.all([
+      this.read<string>(this.deployment.orgStructure, OrgStructureAbi, "kindNames", [u.kind]),
+      this.read<bigint>(this.deployment.orgStructure, OrgStructureAbi, "memberCount", [unitId]),
+      this.read<Hex[]>(this.deployment.orgStructure, OrgStructureAbi, "childrenOf", [unitId]),
+    ]);
+    return { id: unitId, ...u, kindName, memberCount, children };
+  }
+
+  async units(offset = 0, limit = 100) {
+    const [total, ids] = await Promise.all([
+      this.read<bigint>(this.deployment.orgStructure, OrgStructureAbi, "unitCount"),
+      this.read<Hex[]>(this.deployment.orgStructure, OrgStructureAbi, "unitIds", [BigInt(offset), BigInt(limit)]),
+    ]);
+    const items = await Promise.all(ids.map((u) => this.unit(u)));
+    return { total, items: items.filter((u) => u !== null) };
+  }
+
+  async members(unitId: Hex, offset = 0, limit = 100) {
+    const [accounts, groups] = await this.read<[Address[], number[]]>(
+      this.deployment.orgStructure,
+      OrgStructureAbi,
+      "membersOf",
+      [unitId, BigInt(offset), BigInt(limit)],
+    );
+    const groupNames = await Promise.all(
+      [...new Set(groups)].map(async (g) => [g, await this.read<string>(this.deployment.orgStructure, OrgStructureAbi, "groupNames", [g])] as const),
+    );
+    const names = new Map(groupNames);
+    return accounts.map((account, i) => ({ account, group: groups[i], groupName: names.get(groups[i]) ?? "" }));
+  }
+
+  async membership(account: Address, unitId: Hex) {
+    const [group, weight, total] = await Promise.all([
+      this.read<number>(this.deployment.orgStructure, OrgStructureAbi, "groupOf", [account, unitId]),
+      this.read<bigint>(this.deployment.orgStructure, OrgStructureAbi, "memberVotingWeight", [account, unitId]),
+      this.read<bigint>(this.deployment.orgStructure, OrgStructureAbi, "totalVotingWeight", [unitId]),
+    ]);
+    return { account, unitId, group, weight, totalWeight: total };
+  }
+
+  // ---------------------------------------------------------------- proposals
+
+  async proposalCount() {
+    return this.read<bigint>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "proposalCount");
+  }
+
+  async proposal(proposalId: bigint) {
+    const p = await this.read<readonly unknown[]>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "proposals", [proposalId]);
+    if (p[0] === "0x0000000000000000000000000000000000000000") return null;
+    const [stateIndex, calls] = await Promise.all([
+      this.read<number>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "state", [proposalId]),
+      this.read<{ target: Address; value: bigint; data: Hex }[]>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "proposalCalls", [proposalId]),
+    ]);
+    return {
+      id: proposalId,
+      proposer: p[0] as Address,
+      structure: p[1] as Address,
+      rules: p[2] as Address,
+      contextId: p[3] as Hex,
+      actionId: p[4] as Hex,
+      voteStart: p[5] as bigint,
+      voteEnd: p[6] as bigint,
+      snapshotBlock: p[7] as bigint,
+      quorumVotes: p[8] as bigint,
+      approvalThresholdBps: p[9] as bigint,
+      forVotes: p[10] as bigint,
+      againstVotes: p[11] as bigint,
+      abstainVotes: p[12] as bigint,
+      totalValue: p[13] as bigint,
+      executed: p[14] as boolean,
+      canceled: p[15] as boolean,
+      description: p[16] as string,
+      state: ProposalStates[stateIndex],
+      calls,
+    };
+  }
+
+  async proposals(offset = 0, limit = 20) {
+    const count = Number(await this.proposalCount());
+    const ids: bigint[] = [];
+    // Newest first.
+    for (let i = count - offset; i > 0 && ids.length < limit; i--) ids.push(BigInt(i));
+    const items = await Promise.all(ids.map((pid) => this.proposal(pid)));
+    return { total: BigInt(count), items: items.filter((p) => p !== null) };
+  }
+
+  async hasVoted(proposalId: bigint, voter: Address) {
+    return this.read<boolean>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "hasVoted", [proposalId, voter]);
+  }
+
+  async ruleFor(actionId: Hex) {
+    const r = await this.read<readonly unknown[]>(this.deployment.votingRules, TokenStructureVotingRulesAbi, "ruleConfigs", [actionId]);
+    const delay = await this.read<bigint>(this.deployment.votingRules, TokenStructureVotingRulesAbi, "votingDelays", [actionId]);
+    return {
+      actionId,
+      exists: r[0] as boolean,
+      restrictTargets: r[1] as boolean,
+      restrictSelectors: r[2] as boolean,
+      votingPeriodSeconds: r[3] as bigint,
+      quorumBps: r[4] as bigint,
+      approvalThresholdBps: r[5] as bigint,
+      minimumProposerWeight: r[6] as bigint,
+      votingDelaySeconds: delay,
+    };
+  }
+
+  // ---------------------------------------------------------------- elections
+
+  async electionCount() {
+    return this.read<bigint>(this.deployment.elections, MultiRoundElectionAbi, "electionCount");
+  }
+
+  async election(electionId: bigint) {
+    const e = await this.read<{
+      config: Record<string, unknown>;
+      status: number;
+      failReason: number;
+      round: number;
+      snapshotBlock: bigint;
+      roundStart: bigint;
+      eligibleWeight: bigint;
+      winner: Address;
+      title: string;
+    }>(this.deployment.elections, MultiRoundElectionAbi, "getElection", [electionId]);
+    if (e.status === 0) return null;
+    const candidates = await this.read<Address[]>(this.deployment.elections, MultiRoundElectionAbi, "getCandidates", [electionId]);
+    const tallies = await Promise.all(
+      candidates.map((_, i) => this.read<bigint>(this.deployment.elections, MultiRoundElectionAbi, "tally", [electionId, e.round, BigInt(i)])),
+    );
+    const [turnout, cast] = await Promise.all([
+      this.read<bigint>(this.deployment.elections, MultiRoundElectionAbi, "turnoutWeight", [electionId, e.round]),
+      this.read<bigint>(this.deployment.elections, MultiRoundElectionAbi, "castWeight", [electionId, e.round]),
+    ]);
+    const runoff = e.round === 2
+      ? await this.read<readonly [bigint, bigint]>(this.deployment.elections, MultiRoundElectionAbi, "getRunoffCandidates", [electionId])
+      : null;
+    return {
+      id: electionId,
+      title: e.title,
+      config: e.config,
+      status: ElectionStatuses[e.status],
+      failReason: ElectionFailReasons[e.failReason],
+      round: e.round,
+      roundStart: e.roundStart,
+      snapshotBlock: e.snapshotBlock,
+      eligibleWeight: e.eligibleWeight,
+      turnoutWeight: turnout,
+      castWeight: cast,
+      winner: e.winner,
+      candidates: candidates.map((address, i) => ({ index: i, address, votes: tallies[i] })),
+      runoffCandidates: runoff ? [Number(runoff[0]), Number(runoff[1])] : null,
+    };
+  }
+
+  async elections(offset = 0, limit = 20) {
+    const count = Number(await this.electionCount());
+    const ids: bigint[] = [];
+    for (let i = count - offset; i > 0 && ids.length < limit; i--) ids.push(BigInt(i));
+    const items = await Promise.all(ids.map((eid) => this.election(eid)));
+    return { total: BigInt(count), items: items.filter((e) => e !== null) };
+  }
+
+  async electionWeight(electionId: bigint, voter: Address) {
+    return this.read<bigint>(this.deployment.elections, MultiRoundElectionAbi, "weightOf", [electionId, voter]);
+  }
+
+  // ---------------------------------------------------------------- records
+
+  async record(recordId: bigint) {
+    const r = await this.read<{
+      recordType: Hex;
+      unitId: Hex;
+      issuer: Address;
+      issuedAt: bigint;
+      blockNumber: bigint;
+      contentHash: Hex;
+      amends: bigint;
+      sourceProposalId: bigint;
+      revoked: boolean;
+      uri: string;
+    }>(this.deployment.records, RecordRegistryAbi, "getRecord", [recordId]);
+    if (r.issuedAt === 0n) return null;
+    const signers = await this.read<Address[]>(this.deployment.records, RecordRegistryAbi, "signersOf", [recordId]);
+    return { id: recordId, ...r, signers };
+  }
+
+  async recordsOf(recordType: Hex, unitId: Hex) {
+    const ids = await this.read<bigint[]>(this.deployment.records, RecordRegistryAbi, "recordsOf", [recordType, unitId]);
+    return Promise.all(ids.map((rid) => this.record(rid)));
+  }
+
+  /**
+   * Proof that a document was registered: the records with this hash plus the transaction and block
+   * that created each one, read from the chain's own logs.
+   */
+  async verifyDocument(contentHash: Hex) {
+    const ids = await this.read<bigint[]>(this.deployment.records, RecordRegistryAbi, "recordsByHash", [contentHash]);
+    return Promise.all(
+      ids.map(async (rid) => {
+        const record = await this.record(rid);
+        const logs = await this.publicClient.getContractEvents({
+          address: this.deployment.records,
+          abi: RecordRegistryAbi,
+          eventName: "RecordIssued",
+          args: { recordId: rid },
+          fromBlock: BigInt(this.deployment.deployedAtBlock),
+        } as never);
+        const log = logs[0] as { transactionHash: Hex; blockNumber: bigint; blockHash: Hex } | undefined;
+        return {
+          record,
+          proof: log ? { transactionHash: log.transactionHash, blockNumber: log.blockNumber, blockHash: log.blockHash } : null,
+        };
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- mandates
+
+  async currentHolders(unitId: Hex, officeId: Hex) {
+    return this.read<Address[]>(this.deployment.mandates, MandateRegistryAbi, "currentHolders", [unitId, officeId]);
+  }
+
+  async mandateHistory(unitId: Hex, officeId: Hex) {
+    const ids = await this.read<bigint[]>(this.deployment.mandates, MandateRegistryAbi, "history", [unitId, officeId]);
+    return Promise.all(
+      ids.map(async (mid) => ({ id: mid, ...(await this.read<Record<string, unknown>>(this.deployment.mandates, MandateRegistryAbi, "getMandate", [mid])) })),
+    );
+  }
+
+  // ---------------------------------------------------------------- chain contracts
+
+  async gasExemption(account: Address) {
+    const [exempt, gasPerBlock, gasPerEpoch, epochLength] = await this.read<[boolean, bigint, bigint, bigint]>(
+      this.deployment.gasExemptionRegistry,
+      GasExemptionRegistryAbi,
+      "exemptionOf",
+      [account],
+    );
+    return { account, exempt, gasPerBlock, gasPerEpoch, epochLength };
+  }
+
+  async validators() {
+    return this.read<Address[]>(this.deployment.validatorRegistry, ValidatorRegistryAbi, "getValidators");
+  }
+
+  // ---------------------------------------------------------------- prepare-to-sign (nothing is signed here)
+
+  /** EIP-712 ballot the voter signs; a relayer then submits it with castVoteBySig, so voting costs the voter nothing. */
+  async ballotTypedData(proposalId: bigint, support: number, voter: Address, reason = "") {
+    const [domain, nonce] = await Promise.all([this.domainOf(this.deployment.hierarchyVoting, HierarchyVotingAbi), this.read<bigint>(this.deployment.hierarchyVoting, HierarchyVotingAbi, "nonces", [voter])]);
+    return {
+      domain,
+      primaryType: "Ballot" as const,
+      types: {
+        Ballot: [
+          { name: "proposalId", type: "uint256" },
+          { name: "support", type: "uint8" },
+          { name: "voter", type: "address" },
+          { name: "nonce", type: "uint256" },
+          { name: "reason", type: "string" },
+        ],
+      },
+      message: { proposalId, support, voter, nonce, reason },
+    };
+  }
+
+  /** ERC-2771 forward request for any call (election vote, commit, reveal); a relayer submits it to the forwarder. */
+  async forwardRequestTypedData(from: Address, to: Address, data: Hex, gas = 500_000n, deadlineSeconds = 3600) {
+    const [domain, nonce, block] = await Promise.all([
+      this.domainOf(this.deployment.forwarder, ERC2771ForwarderAbi),
+      this.read<bigint>(this.deployment.forwarder, ERC2771ForwarderAbi, "nonces", [from]),
+      this.publicClient.getBlock(),
+    ]);
+    const deadline = Number(block.timestamp) + deadlineSeconds;
+    return {
+      domain,
+      primaryType: "ForwardRequest" as const,
+      types: {
+        ForwardRequest: [
+          { name: "from", type: "address" },
+          { name: "to", type: "address" },
+          { name: "value", type: "uint256" },
+          { name: "gas", type: "uint256" },
+          { name: "nonce", type: "uint256" },
+          { name: "deadline", type: "uint48" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+      message: { from, to, value: 0n, gas, nonce, deadline, data },
+    };
+  }
+
+  electionVoteCalldata(electionId: bigint, candidateIndex: number): Hex {
+    return encodeFunctionData({ abi: MultiRoundElectionAbi, functionName: "vote", args: [electionId, BigInt(candidateIndex)] });
+  }
+
+  electionCommitCalldata(electionId: bigint, commitment: Hex): Hex {
+    return encodeFunctionData({ abi: MultiRoundElectionAbi, functionName: "commit", args: [electionId, commitment] });
+  }
+
+  electionRevealCalldata(electionId: bigint, candidateIndex: number, salt: Hex): Hex {
+    return encodeFunctionData({ abi: MultiRoundElectionAbi, functionName: "reveal", args: [electionId, BigInt(candidateIndex), salt] });
+  }
+
+  async commitmentOf(electionId: bigint, round: number, voter: Address, candidateIndex: number, salt: Hex) {
+    return this.read<Hex>(this.deployment.elections, MultiRoundElectionAbi, "commitmentOf", [electionId, round, voter, BigInt(candidateIndex), salt]);
+  }
+
+  private async domainOf(address: Address, abi: readonly unknown[]) {
+    const d = await this.read<readonly [Hex, string, string, bigint, Address, Hex, readonly bigint[]]>(address, abi, "eip712Domain");
+    return { name: d[1], version: d[2], chainId: Number(d[3]), verifyingContract: d[4] };
+  }
+}
+
+export { hexToString };

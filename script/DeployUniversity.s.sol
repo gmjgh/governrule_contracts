@@ -39,6 +39,25 @@ contract DeployUniversity is Script {
         _configure();
         vm.stopBroadcast();
         _log();
+        _write();
+    }
+
+    /// @dev Writes deployments/<chainId>.json, which the SDK, API, MCP server and web app read.
+    function _write() internal {
+        string memory k = "deployment";
+        vm.serializeUint(k, "chainId", block.chainid);
+        vm.serializeUint(k, "deployedAtBlock", block.number);
+        vm.serializeAddress(k, "moduleRegistry", address(modules));
+        vm.serializeAddress(k, "forwarder", address(forwarder));
+        vm.serializeAddress(k, "orgStructure", address(org));
+        vm.serializeAddress(k, "hierarchyVoting", address(voting));
+        vm.serializeAddress(k, "votingRules", address(rules));
+        vm.serializeAddress(k, "elections", address(elections));
+        vm.serializeAddress(k, "records", address(records));
+        vm.serializeAddress(k, "mandates", address(mandates));
+        vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
+        string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
+        vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
     }
 
     function _deployCore(address admin) internal {

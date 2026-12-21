@@ -1,0 +1,64 @@
+// Runs against a devnet started with scripts/devnet.sh; skipped when DEVNET_RPC is not set.
+import { describe, expect, it } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
+import { loadConfig } from "../src/config.js";
+import { createApp } from "../src/app.js";
+
+const rpc = process.env.DEVNET_RPC;
+const suite = rpc ? describe : describe.skip;
+
+// anvil development keys, devnet only
+const RELAYER = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+const COUNCIL_MEMBER = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+
+suite("api on devnet", () => {
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
+  const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
+
+  it("serves health and OpenAPI", async () => {
+    expect((await get("/health")).ok).toBe(true);
+    expect((await get("/openapi.json")).openapi).toBe("3.1.0");
+  });
+
+  it("lists units, proposals and elections from the chain", async () => {
+    expect((await get("/units?limit=50")).items.length).toBeGreaterThan(30);
+    expect((await get("/proposals")).items[0].description).toContain("electronic voting");
+    expect((await get("/elections/1")).title).toContain("Rector");
+  });
+
+  it("relays a signed ballot so the voter pays nothing", async () => {
+    const typed = await get(`/typed-data/ballot?proposalId=1&support=1&voter=${COUNCIL_MEMBER.address}&reason=ok`);
+    // Voting opens after the rule's delay; on the devnet the delay is 1 day, so move time forward.
+    await fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "evm_increaseTime", params: [86_401] }) });
+    await fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "evm_mine", params: [] }) });
+    const signature = await COUNCIL_MEMBER.signTypedData({
+      domain: typed.domain,
+      types: typed.types,
+      primaryType: "Ballot",
+      message: { ...typed.message, proposalId: BigInt(typed.message.proposalId), nonce: BigInt(typed.message.nonce) },
+    });
+    const res = await app.request("/relay/ballot", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ proposalId: "1", support: 1, voter: COUNCIL_MEMBER.address, reason: "ok", signature }),
+    });
+    const body = (await res.json()) as any;
+    expect(res.status).toBe(200);
+    expect(body.status).toBe("success");
+    expect(BigInt((await get("/proposals/1")).forVotes)).toBeGreaterThan(0n);
+  });
+
+  it("refuses to relay an invalid signature", async () => {
+    const res = await app.request("/relay/ballot", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ proposalId: "1", support: 1, voter: COUNCIL_MEMBER.address, reason: "", signature: "0x" + "11".repeat(65) }),
+    });
+    expect(res.status).toBe(500);
+  });
+
+  it("runs shared tools", async () => {
+    const res = await app.request("/tools/resolve_id", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ label: "unit.university" }) });
+    expect(((await res.json()) as any).id).toMatch(/^0x/);
+  });
+});

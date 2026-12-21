@@ -1,0 +1,138 @@
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { z } from "zod";
+import type { Address, Hex } from "viem";
+import { UniversitasClient, toJson, tools, toolJsonSchema, runTool } from "@universitas/sdk";
+import type { Config } from "./config.js";
+import { Relayer } from "./relayer.js";
+import { chat, type ChatMessage } from "./chat.js";
+import { openApi } from "./openapi.js";
+
+const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
+const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+const sig = z.string().regex(/^0x[0-9a-fA-F]+$/);
+
+export function createApp(config: Config) {
+  const client = new UniversitasClient({ rpcUrl: config.RPC_URL, deployment: config.deployment });
+  const relayer = config.RELAYER_PRIVATE_KEY ? new Relayer(client, config.RELAYER_PRIVATE_KEY as Hex, config.RPC_URL) : null;
+  const app = new Hono();
+
+  app.use("*", cors({ origin: config.CORS_ORIGIN }));
+  app.onError((err, c) => {
+    const status = err instanceof z.ZodError ? 400 : 500;
+    return c.json({ error: err instanceof z.ZodError ? "invalid request" : err.message, details: err instanceof z.ZodError ? err.issues : undefined }, status);
+  });
+
+  const json = (c: { json: (v: unknown, s?: number) => Response }, v: unknown, status = 200) => c.json(toJson(v), status as never);
+  const page = (q: Record<string, string | undefined>) => ({
+    offset: z.coerce.number().int().min(0).default(0).parse(q.offset),
+    limit: z.coerce.number().int().min(1).max(100).default(20).parse(q.limit),
+  });
+  const requireKey = (key: string | undefined) => {
+    if (config.apiKeys.length > 0 && (!key || !config.apiKeys.includes(key))) throw new Error("unauthorised: missing or wrong x-api-key");
+  };
+
+  app.get("/openapi.json", (c) => c.json(openApi));
+  app.get("/health", async (c) => json(c, { ok: true, ...(await client.chainInfo()), relayer: relayer?.address ?? null }));
+
+  app.get("/modules", async (c) => json(c, await client.modules()));
+  app.get("/units", async (c) => {
+    const { offset, limit } = page(c.req.query());
+    return json(c, await client.units(offset, limit));
+  });
+  app.get("/units/:id", async (c) => {
+    const unit = await client.unit(hex32.parse(c.req.param("id")) as Hex);
+    return unit ? json(c, unit) : c.json({ error: "unit not found" }, 404);
+  });
+  app.get("/units/:id/members", async (c) => {
+    const { offset, limit } = page(c.req.query());
+    return json(c, await client.members(hex32.parse(c.req.param("id")) as Hex, offset, limit));
+  });
+  app.get("/units/:id/members/:account", async (c) =>
+    json(c, await client.membership(addr.parse(c.req.param("account")) as Address, hex32.parse(c.req.param("id")) as Hex)),
+  );
+
+  app.get("/proposals", async (c) => {
+    const { offset, limit } = page(c.req.query());
+    return json(c, await client.proposals(offset, limit));
+  });
+  app.get("/proposals/:id", async (c) => {
+    const p = await client.proposal(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
+    return p ? json(c, p) : c.json({ error: "proposal not found" }, 404);
+  });
+  app.get("/rules/:actionId", async (c) => json(c, await client.ruleFor(hex32.parse(c.req.param("actionId")) as Hex)));
+
+  app.get("/elections", async (c) => {
+    const { offset, limit } = page(c.req.query());
+    return json(c, await client.elections(offset, limit));
+  });
+  app.get("/elections/:id", async (c) => {
+    const e = await client.election(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
+    return e ? json(c, e) : c.json({ error: "election not found" }, 404);
+  });
+
+  app.get("/records/:id", async (c) => {
+    const r = await client.record(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
+    return r ? json(c, r) : c.json({ error: "record not found" }, 404);
+  });
+  app.get("/verify/:contentHash", async (c) => json(c, await client.verifyDocument(hex32.parse(c.req.param("contentHash")) as Hex)));
+  app.get("/offices/:unitId/:officeId", async (c) => {
+    const unitId = hex32.parse(c.req.param("unitId")) as Hex;
+    const officeId = hex32.parse(c.req.param("officeId")) as Hex;
+    return json(c, { holders: await client.currentHolders(unitId, officeId), history: await client.mandateHistory(unitId, officeId) });
+  });
+  app.get("/accounts/:account/gas", async (c) => json(c, await client.gasExemption(addr.parse(c.req.param("account")) as Address)));
+  app.get("/validators", async (c) => json(c, await client.validators()));
+
+  // ---------------------------------------------------------------- prepare-to-sign
+  app.get("/typed-data/ballot", async (c) => {
+    const q = z.object({ proposalId: z.coerce.bigint(), support: z.coerce.number().int().min(0).max(2), voter: addr, reason: z.string().default("") }).parse(c.req.query());
+    return json(c, await client.ballotTypedData(q.proposalId, q.support, q.voter as Address, q.reason));
+  });
+  app.get("/typed-data/election-vote", async (c) => {
+    const q = z.object({ electionId: z.coerce.bigint(), candidateIndex: z.coerce.number().int().min(0), voter: addr }).parse(c.req.query());
+    return json(c, await client.forwardRequestTypedData(q.voter as Address, client.deployment.elections, client.electionVoteCalldata(q.electionId, q.candidateIndex)));
+  });
+
+  // ---------------------------------------------------------------- relayer (gasless for the voter)
+  app.post("/relay/ballot", async (c) => {
+    requireKey(c.req.header("x-api-key"));
+    if (!relayer) return c.json({ error: "relayer not configured" }, 503);
+    const b = z.object({ proposalId: z.coerce.bigint(), support: z.number().int().min(0).max(2), voter: addr, reason: z.string().default(""), signature: sig }).parse(await c.req.json());
+    return json(c, await relayer.relayBallot({ ...b, voter: b.voter as Address, signature: b.signature as Hex }));
+  });
+  app.post("/relay/forward", async (c) => {
+    requireKey(c.req.header("x-api-key"));
+    if (!relayer) return c.json({ error: "relayer not configured" }, 503);
+    const b = z
+      .object({
+        request: z.object({ from: addr, to: addr, value: z.union([z.string(), z.number()]), gas: z.union([z.string(), z.number()]), deadline: z.union([z.string(), z.number()]), data: sig }),
+        signature: sig,
+      })
+      .parse(await c.req.json());
+    if (b.request.to.toLowerCase() !== client.deployment.elections.toLowerCase() && b.request.to.toLowerCase() !== client.deployment.hierarchyVoting.toLowerCase()) {
+      return c.json({ error: "the relayer only forwards calls to the voting and election modules" }, 400);
+    }
+    return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
+  });
+
+  // ---------------------------------------------------------------- tools and chat
+  app.get("/tools", (c) => c.json(tools.map((t) => ({ name: t.name, description: t.description, write: Boolean(t.write), inputSchema: toolJsonSchema(t) }))));
+  app.post("/tools/:name", async (c) => json(c, await runTool(client, c.req.param("name"), await c.req.json().catch(() => ({})))));
+
+  app.post("/chat", async (c) => {
+    if (!config.LLM_PROVIDER || !config.LLM_MODEL) return c.json({ error: "chat not configured: set LLM_PROVIDER and LLM_MODEL" }, 503);
+    const b = z
+      .object({ messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() })).min(1), account: addr.optional() })
+      .parse(await c.req.json());
+    const result = await chat(
+      client,
+      { provider: config.LLM_PROVIDER, apiKey: config.LLM_API_KEY, model: config.LLM_MODEL, baseUrl: config.LLM_BASE_URL },
+      b.messages as ChatMessage[],
+      b.account,
+    );
+    return json(c, result);
+  });
+
+  return app;
+}

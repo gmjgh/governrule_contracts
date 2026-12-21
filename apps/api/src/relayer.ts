@@ -1,0 +1,79 @@
+import { createWalletClient, http, type Address, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { HierarchyVotingAbi, ERC2771ForwarderAbi, universitasChain, type UniversitasClient } from "@universitas/sdk";
+
+export interface ForwardRequest {
+  from: Address;
+  to: Address;
+  value: string | bigint;
+  gas: string | bigint;
+  deadline: number | string;
+  data: Hex;
+}
+
+/**
+ * Submits transactions that people signed in their own wallets, so they pay no gas.
+ * Every request is simulated first: the relayer only sends what the contracts would accept,
+ * which keeps its gas-exempt quota from being wasted on invalid requests.
+ */
+export class Relayer {
+  private readonly wallet;
+
+  constructor(private readonly client: UniversitasClient, privateKey: Hex, rpcUrl: string) {
+    this.wallet = createWalletClient({
+      account: privateKeyToAccount(privateKey),
+      chain: universitasChain(client.deployment.chainId, rpcUrl),
+      transport: http(rpcUrl),
+    });
+  }
+
+  get address(): Address {
+    return this.wallet.account.address;
+  }
+
+  async relayBallot(input: { proposalId: bigint; support: number; voter: Address; reason: string; signature: Hex }) {
+    const { request } = await this.client.publicClient.simulateContract({
+      account: this.wallet.account,
+      address: this.client.deployment.hierarchyVoting,
+      abi: HierarchyVotingAbi,
+      functionName: "castVoteBySig",
+      args: [input.proposalId, input.support, input.voter, input.reason, input.signature],
+    });
+    return this.send(request);
+  }
+
+  async relayForward(req: ForwardRequest, signature: Hex) {
+    const args = [
+      {
+        from: req.from,
+        to: req.to,
+        value: BigInt(req.value),
+        gas: BigInt(req.gas),
+        deadline: Number(req.deadline),
+        data: req.data,
+        signature,
+      },
+    ] as const;
+    const valid = await this.client.publicClient.readContract({
+      address: this.client.deployment.forwarder,
+      abi: ERC2771ForwarderAbi,
+      functionName: "verify",
+      args,
+    });
+    if (!valid) throw new Error("Invalid or expired forward request");
+    const { request } = await this.client.publicClient.simulateContract({
+      account: this.wallet.account,
+      address: this.client.deployment.forwarder,
+      abi: ERC2771ForwarderAbi,
+      functionName: "execute",
+      args,
+    });
+    return this.send(request);
+  }
+
+  private async send(request: unknown) {
+    const hash = await this.wallet.writeContract(request as never);
+    const receipt = await this.client.publicClient.waitForTransactionReceipt({ hash });
+    return { transactionHash: hash, blockNumber: receipt.blockNumber, status: receipt.status };
+  }
+}
