@@ -3,7 +3,7 @@ on:
   push:
   pull_request:
 jobs:
-  forge:
+  contracts-and-platform:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,3 +15,11 @@ jobs:
       - run: git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
       - run: forge build
       - run: forge test -vv
+      - name: ABIs are up to date
+        run: npm run abis && git diff --exit-code packages/sdk/src/abis
+      - run: npm run typecheck
+      - name: Devnet and integration tests
+        run: |
+          ./scripts/devnet.sh --keep &
+          for i in $(seq 1 120); do test -f deployments/31337.json && cast call $(jq -r .hierarchyVoting deployments/31337.json) "proposalCount()(uint256)" --rpc-url http://127.0.0.1:8545 2>/dev/null | grep -q 1 && break; sleep 2; done
+          DEVNET_RPC=http://127.0.0.1:8545 npm test

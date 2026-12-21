@@ -1,0 +1,68 @@
+import { StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { api } from "./api";
+import { t, type Lang } from "./i18n";
+import { connectBrowserWallet, devnetWallet, DEVNET_ACCOUNTS, type Wallet } from "./wallet";
+import { Chat, Elections, Organisation, Proposals, Verify } from "./views";
+import "./style.css";
+
+const tabs = ["org", "proposals", "elections", "verify", "chat"] as const;
+type Tab = (typeof tabs)[number];
+
+function App() {
+  const [lang, setLang] = useState<Lang>("uk");
+  const [tab, setTab] = useState<Tab>("proposals");
+  const [wallet, setWallet] = useState<Wallet | null>(null);
+  const [chainId, setChainId] = useState<number | null>(null);
+  useEffect(() => {
+    api("/health").then((h) => setChainId(Number(h.chainId))).catch(() => setChainId(null));
+  }, []);
+  return (
+    <div className="app">
+      <header>
+        <h1>{t(lang, "title")}</h1>
+        <nav>
+          {tabs.map((k) => (
+            <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
+              {t(lang, k)}
+            </button>
+          ))}
+        </nav>
+        <div className="row">
+          <select value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+            <option value="uk">UA</option>
+            <option value="en">EN</option>
+          </select>
+          {wallet ? (
+            <span className="mono">{t(lang, "connected")}: {wallet.address.slice(0, 8)}…</span>
+          ) : (
+            <>
+              <button onClick={() => connectBrowserWallet().then(setWallet).catch((e) => alert(e.message))}>{t(lang, "connect")}</button>
+              {chainId === 31337 && (
+                <select defaultValue="" onChange={(e) => e.target.value && setWallet(devnetWallet(e.target.value as `0x${string}`))}>
+                  <option value="">devnet account…</option>
+                  {DEVNET_ACCOUNTS.map((a) => (
+                    <option key={a.key} value={a.key}>{a.label}</option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+        </div>
+      </header>
+      <main>
+        {tab === "org" && <Organisation lang={lang} />}
+        {tab === "proposals" && <Proposals lang={lang} wallet={wallet} />}
+        {tab === "elections" && <Elections lang={lang} wallet={wallet} />}
+        {tab === "verify" && <Verify lang={lang} />}
+        {tab === "chat" && <Chat lang={lang} wallet={wallet} />}
+      </main>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

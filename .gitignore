@@ -43,3 +43,6 @@ tmp/
 temp/
 *.tmp
 *.log
+
+# Web build output
+apps/web/dist/

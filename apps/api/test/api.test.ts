@@ -48,6 +48,26 @@ suite("api on devnet", () => {
     expect(BigInt((await get("/proposals/1")).forVotes)).toBeGreaterThan(0n);
   });
 
+  it("relays a signed election vote through the forwarder", async () => {
+    const voter = privateKeyToAccount("0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6"); // academic 3
+    const typed = await get(`/typed-data/election-vote?electionId=1&candidateIndex=0&voter=${voter.address}`);
+    const m = typed.message;
+    const signature = await voter.signTypedData({
+      domain: typed.domain,
+      types: typed.types,
+      primaryType: "ForwardRequest",
+      message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
+    });
+    const res = await app.request("/relay/forward", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request: m, signature }),
+    });
+    expect(res.status).toBe(200);
+    const election = await get("/elections/1");
+    expect(BigInt(election.candidates[0].votes)).toBe(2500n * 10n ** 18n);
+  });
+
   it("refuses to relay an invalid signature", async () => {
     const res = await app.request("/relay/ballot", {
       method: "POST",
