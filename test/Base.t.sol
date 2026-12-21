@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {OrgStructure} from "../contracts/structure/OrgStructure.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 abstract contract UniversityFixture is Test {
     uint8 internal constant ACADEMIC = 1;
@@ -22,7 +23,7 @@ abstract contract UniversityFixture is Test {
     address internal st2 = makeAddr("student2");
 
     function _deployOrg() internal {
-        org = new OrgStructure(admin);
+        org = OrgStructure(_proxy(address(new OrgStructure()), abi.encodeCall(OrgStructure.initialize, (admin))));
         vm.startPrank(admin);
         org.addUnit(UNIVERSITY, bytes32(0), 0, "University", "");
         org.addUnit(COUNCIL, UNIVERSITY, 1, "Academic council", "");
@@ -35,6 +36,10 @@ abstract contract UniversityFixture is Test {
         org.setGroupQuotas(UNIVERSITY, true, _quotas(7500, 1000, 1500));
         vm.stopPrank();
         vm.roll(vm.getBlockNumber() + 1);
+    }
+
+    function _proxy(address implementation, bytes memory init) internal returns (address) {
+        return address(new ERC1967Proxy(implementation, init));
     }
 
     function _quotas(uint16 academic, uint16 staff, uint16 students) internal pure returns (uint16[] memory q) {

@@ -2,10 +2,14 @@
 pragma solidity ^0.8.26;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
-import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
-import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
+import {EIP712Upgradeable} from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
+import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
+import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
+import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IHierarchyVotingRules} from "./interfaces/IHierarchyVotingRules.sol";
 import {IHierarchyVotingDelay} from "./interfaces/IHierarchyVotingDelay.sol";
 
@@ -13,7 +17,19 @@ import {IHierarchyVotingDelay} from "./interfaces/IHierarchyVotingDelay.sol";
 /// @dev Gasless use: a voter can sign a ballot (EIP-712, `castVoteBySig`) that anyone relays, or send any call
 /// through the trusted ERC-2771 forwarder. Rule contracts may implement IHierarchyVotingDelay to open voting later
 /// than proposal creation.
-contract HierarchyVoting is ReentrancyGuard, EIP712, Nonces, ERC2771Context {
+/// Upgradeable (UUPS behind an ERC-1967 proxy). An upgrade is authorised either by an UPGRADER_ROLE holder or by
+/// this contract itself, which means a passed proposal can upgrade the engine that executed it.
+contract HierarchyVoting is
+    Initializable,
+    ReentrancyGuard,
+    AccessControlUpgradeable,
+    EIP712Upgradeable,
+    NoncesUpgradeable,
+    ERC2771ContextUpgradeable,
+    UUPSUpgradeable
+{
+    bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
+
     enum ProposalState {
         Pending,
         Active,
@@ -68,7 +84,7 @@ contract HierarchyVoting is ReentrancyGuard, EIP712, Nonces, ERC2771Context {
     bytes32 public constant BALLOT_TYPEHASH =
         keccak256("Ballot(uint256 proposalId,uint8 support,address voter,uint256 nonce,string reason)");
 
-    uint256 private _nextProposalId = 1;
+    uint256 private _nextProposalId;
 
     mapping(uint256 proposalId => Proposal) public proposals;
     mapping(uint256 proposalId => ProposalCall[]) private _proposalCalls;
@@ -102,7 +118,19 @@ contract HierarchyVoting is ReentrancyGuard, EIP712, Nonces, ERC2771Context {
 
     error InvalidSignature();
 
-    constructor(address trustedForwarder) EIP712("HierarchyVoting", "1") ERC2771Context(trustedForwarder) {}
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {
+        _disableInitializers();
+    }
+
+    function initialize(address admin) external initializer {
+        __AccessControl_init();
+        __EIP712_init("HierarchyVoting", "1");
+        __Nonces_init();
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+        _grantRole(UPGRADER_ROLE, admin);
+        _nextProposalId = 1;
+    }
 
     receive() external payable {}
 
@@ -319,5 +347,28 @@ contract HierarchyVoting is ReentrancyGuard, EIP712, Nonces, ERC2771Context {
                 calldatas: calldatas
             })
         );
+    }
+
+    function _authorizeUpgrade(address) internal view override {
+        if (_msgSender() != address(this) && !hasRole(UPGRADER_ROLE, _msgSender())) {
+            revert AccessControlUnauthorizedAccount(_msgSender(), UPGRADER_ROLE);
+        }
+    }
+
+    function _msgSender() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (address) {
+        return ERC2771ContextUpgradeable._msgSender();
+    }
+
+    function _msgData() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (bytes calldata) {
+        return ERC2771ContextUpgradeable._msgData();
+    }
+
+    function _contextSuffixLength()
+        internal
+        view
+        override(ContextUpgradeable, ERC2771ContextUpgradeable)
+        returns (uint256)
+    {
+        return ERC2771ContextUpgradeable._contextSuffixLength();
     }
 }

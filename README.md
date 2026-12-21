@@ -23,6 +23,10 @@ forge script script/DeployUniversity.s.sol --rpc-url $RPC --broadcast --gas-esti
 
 | Path | What it holds |
 | --- | --- |
+| `contracts/core/ModuleRegistry.sol` | Table of contents of the organisation: which module does what, with versions; APIs and MCP servers discover the system here |
+| `contracts/core/GovernedUpgradeable.sol` | Base for modules: roles plus UUPS upgrades that governance controls |
+| `contracts/modules/RecordRegistry.sol` | Append-only log of decisions, orders, minutes, diplomas: content hash, URI, issuer, co-signers, amendments, revocations |
+| `contracts/modules/MandateRegistry.sol` | Who holds which office, where and when, with term lengths and term limits |
 | `contracts/HierarchyVoting.sol` | Generic propose / vote / execute engine with voting delay, EIP-712 ballots (`castVoteBySig`) and an ERC-2771 trusted forwarder for gasless use |
 | `contracts/rules/TokenStructureVotingRules.sol` | Configurable rulebook; reads membership at the proposal snapshot when the structure supports it |
 | `contracts/structure/OrgStructure.sol` | Generic organisation tree with checkpointed membership, membership groups and group quotas (for example 75 / 10 / 15) |
@@ -32,6 +36,12 @@ forge script script/DeployUniversity.s.sol --rpc-url $RPC --broadcast --gas-esti
 | `contracts/examples/university/` | Reference university model (units, groups, quotas, actions) |
 | `contracts/examples/army/` | Army ranks, rules, bureaucracy and document registries |
 | `script/DeployUniversity.s.sol` | Deploys the whole university example |
+
+The framework is not only for voting: structure, records, mandates and any future module (budgets, permissions,
+procurement) are separate contracts behind upgradeable proxies. A decision taken through `HierarchyVoting` can call any
+module its rules allow, including upgrading modules or the voting engine itself. `GasExemptionRegistry` and
+`ValidatorRegistry` are deliberately not upgradeable, because the chain client reads them directly; they are replaced
+through a chain configuration change instead.
 
 uCredit is the chain's native coin (like ETH), defined in the Universitas genesis file, not a token contract.
 

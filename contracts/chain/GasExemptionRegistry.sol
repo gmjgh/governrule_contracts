@@ -18,9 +18,16 @@ contract GasExemptionRegistry is Ownable {
         uint64 validUntil; // unix time, 0 = no expiry
     }
 
-    uint64 public defaultGasPerBlock;
-    uint64 public defaultGasPerEpoch;
-    uint64 public epochBlocks;
+    struct Defaults {
+        uint64 gasPerBlock;
+        uint64 gasPerEpoch;
+        uint64 epochBlocks;
+    }
+
+    /// @dev Storage layout is read by the Besu fork and must not change:
+    /// slot 0 owner, slot 1 Defaults (packed), slot 2 _exemptions. A struct always starts a new slot,
+    /// which keeps the defaults out of the owner's slot.
+    Defaults public defaults;
 
     mapping(address account => Exemption) private _exemptions;
     address[] private _accounts;
@@ -72,9 +79,10 @@ contract GasExemptionRegistry is Ownable {
     {
         Exemption memory x = _exemptions[account];
         exempt = x.exempt && (x.validUntil == 0 || block.timestamp <= x.validUntil);
-        gasPerBlock = x.gasPerBlock == 0 ? defaultGasPerBlock : x.gasPerBlock;
-        gasPerEpoch = x.gasPerEpoch == 0 ? defaultGasPerEpoch : x.gasPerEpoch;
-        epochLength = epochBlocks;
+        Defaults memory d = defaults;
+        gasPerBlock = x.gasPerBlock == 0 ? d.gasPerBlock : x.gasPerBlock;
+        gasPerEpoch = x.gasPerEpoch == 0 ? d.gasPerEpoch : x.gasPerEpoch;
+        epochLength = d.epochBlocks;
     }
 
     function isExempt(address account) external view returns (bool) {
@@ -97,9 +105,7 @@ contract GasExemptionRegistry is Ownable {
 
     function _setDefaults(uint64 gasPerBlock, uint64 gasPerEpoch, uint64 epochBlocks_) internal {
         if (gasPerBlock == 0 || gasPerEpoch < gasPerBlock || epochBlocks_ == 0) revert InvalidDefaults();
-        defaultGasPerBlock = gasPerBlock;
-        defaultGasPerEpoch = gasPerEpoch;
-        epochBlocks = epochBlocks_;
+        defaults = Defaults(gasPerBlock, gasPerEpoch, epochBlocks_);
         emit DefaultsSet(gasPerBlock, gasPerEpoch, epochBlocks_);
     }
 }

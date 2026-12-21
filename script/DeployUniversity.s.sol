@@ -2,38 +2,82 @@
 pragma solidity ^0.8.26;
 
 import {Script, console2} from "forge-std/Script.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ERC2771Forwarder} from "@openzeppelin/contracts/metatx/ERC2771Forwarder.sol";
+import {ModuleRegistry} from "../contracts/core/ModuleRegistry.sol";
 import {OrgStructure} from "../contracts/structure/OrgStructure.sol";
 import {HierarchyVoting} from "../contracts/HierarchyVoting.sol";
 import {TokenStructureVotingRules} from "../contracts/rules/TokenStructureVotingRules.sol";
 import {IHierarchyTokenStructure} from "../contracts/interfaces/IHierarchyTokenStructure.sol";
 import {MultiRoundElection} from "../contracts/elections/MultiRoundElection.sol";
+import {RecordRegistry} from "../contracts/modules/RecordRegistry.sol";
+import {MandateRegistry} from "../contracts/modules/MandateRegistry.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
 
-/// @notice Deploys the reference model of a multi-institute technical university on Universitas (or anvil).
-/// Run: forge script script/DeployUniversity.s.sol --rpc-url $RPC --broadcast --private-key $KEY
+/// @notice Deploys the framework with the reference university model on Universitas (or anvil).
+/// Run: forge script script/DeployUniversity.s.sol --rpc-url $RPC --broadcast --gas-estimate-multiplier 200 --private-key $KEY
 contract DeployUniversity is Script {
+    ERC2771Forwarder internal forwarder;
+    ModuleRegistry internal modules;
+    OrgStructure internal org;
+    HierarchyVoting internal voting;
+    TokenStructureVotingRules internal rules;
+    MultiRoundElection internal elections;
+    RecordRegistry internal records;
+    MandateRegistry internal mandates;
+    GasExemptionRegistry internal gas;
+    ValidatorRegistry internal validators;
+
     function run() external {
         address admin = msg.sender;
         vm.startBroadcast();
+        _deployCore(admin);
+        _deployModules(admin);
+        _register();
+        _configure();
+        vm.stopBroadcast();
+        _log();
+    }
 
-        ERC2771Forwarder forwarder = new ERC2771Forwarder("UniversitasForwarder");
-        OrgStructure org = new OrgStructure(admin);
-        HierarchyVoting voting = new HierarchyVoting(address(forwarder));
-        TokenStructureVotingRules rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
-        MultiRoundElection elections = new MultiRoundElection(admin, address(forwarder));
-        GasExemptionRegistry gas = new GasExemptionRegistry(admin, 5_000_000, 50_000_000, 7_200);
+    function _deployCore(address admin) internal {
+        forwarder = new ERC2771Forwarder("UniversitasForwarder");
+        modules = ModuleRegistry(_proxy(address(new ModuleRegistry()), abi.encodeCall(ModuleRegistry.initialize, (admin))));
+        org = OrgStructure(_proxy(address(new OrgStructure()), abi.encodeCall(OrgStructure.initialize, (admin))));
+        voting = HierarchyVoting(
+            payable(_proxy(address(new HierarchyVoting(address(forwarder))), abi.encodeCall(HierarchyVoting.initialize, (admin))))
+        );
+        rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
+    }
+
+    function _deployModules(address admin) internal {
+        elections = MultiRoundElection(
+            _proxy(address(new MultiRoundElection(address(forwarder))), abi.encodeCall(MultiRoundElection.initialize, (admin)))
+        );
+        records = RecordRegistry(_proxy(address(new RecordRegistry()), abi.encodeCall(RecordRegistry.initialize, (admin))));
+        mandates = MandateRegistry(_proxy(address(new MandateRegistry()), abi.encodeCall(MandateRegistry.initialize, (admin))));
+        gas = new GasExemptionRegistry(admin, 5_000_000, 50_000_000, 7_200);
         address[] memory initialValidators = new address[](1);
         initialValidators[0] = admin;
-        ValidatorRegistry validators = new ValidatorRegistry(admin, initialValidators, 1_000 ether, 14 days, 25);
+        validators = new ValidatorRegistry(admin, initialValidators, 1_000 ether, 14 days, 25);
+    }
 
+    function _register() internal {
+        modules.setModule(keccak256("structure"), address(org), "structure", "");
+        modules.setModule(keccak256("voting"), address(voting), "voting", "");
+        modules.setModule(keccak256("voting.rules.default"), address(rules), "voting-rules", "");
+        modules.setModule(keccak256("elections"), address(elections), "elections", "");
+        modules.setModule(keccak256("records"), address(records), "records", "");
+        modules.setModule(keccak256("mandates"), address(mandates), "mandates", "");
+        modules.setModule(keccak256("chain.gas-exemptions"), address(gas), "chain", "");
+        modules.setModule(keccak256("chain.validators"), address(validators), "chain", "");
+    }
+
+    function _configure() internal {
         UniversityModel.configure(org);
-
-        // Relaying votes and forwarding is free for the forwarder's callers only if the relayer is exempt.
+        UniversityModel.configureMandates(mandates);
         gas.setExemption(address(forwarder), true, 0, 0, 0);
-
         rules.configureRule(
             UniversityModel.APPROVE_REGULATION,
             TokenStructureVotingRules.RuleConfig({
@@ -47,16 +91,28 @@ contract DeployUniversity is Script {
             })
         );
         rules.setVotingDelay(UniversityModel.APPROVE_REGULATION, 1 days);
+        // A passed regulation is written to the record log by the voting engine itself.
+        records.grantRole(records.issuerRole(UniversityModel.RECORD_REGULATION), address(voting));
+        rules.setActionTarget(UniversityModel.APPROVE_REGULATION, address(records), true);
+        rules.setActionTargetSelector(
+            UniversityModel.APPROVE_REGULATION, address(records), RecordRegistry.issue.selector, true
+        );
+    }
 
-        vm.stopBroadcast();
-
+    function _log() internal view {
+        console2.log("moduleRegistry", address(modules));
         console2.log("forwarder", address(forwarder));
         console2.log("org", address(org));
         console2.log("hierarchyVoting", address(voting));
-        console2.log("rules", address(rules));
         console2.log("elections", address(elections));
+        console2.log("records", address(records));
+        console2.log("mandates", address(mandates));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
-        console2.log("next: hand DEFAULT_ADMIN_ROLE / ownership to the governance executor after enrolment");
+        console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");
+    }
+
+    function _proxy(address implementation, bytes memory init) internal returns (address) {
+        return address(new ERC1967Proxy(implementation, init));
     }
 }

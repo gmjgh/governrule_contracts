@@ -28,7 +28,9 @@ contract HierarchyVotingTest is UniversityFixture {
     function setUp() public {
         _deployOrg();
         voter = vm.addr(voterKey);
-        voting = new HierarchyVoting(address(0));
+        voting = HierarchyVoting(
+            payable(_proxy(address(new HierarchyVoting(address(0))), abi.encodeCall(HierarchyVoting.initialize, (admin))))
+        );
         rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
         budget = new Budget();
 

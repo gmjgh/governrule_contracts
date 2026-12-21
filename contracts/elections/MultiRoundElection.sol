@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
-import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
-import {Context} from "@openzeppelin/contracts/utils/Context.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
+import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
+import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenStructureSnapshots.sol";
 
 /// @title MultiRoundElection
@@ -14,8 +16,9 @@ import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenSt
 /// @dev Weights come from a snapshot-aware structure (for example OrgStructure with group quotas), read at the block
 /// before the election was created. `CommitReveal` hides choices until voting closes, but each reveal is linked to
 /// the voter's address. A zero-knowledge ballot that removes that link is a separate, later module.
-contract MultiRoundElection is AccessControl, ERC2771Context {
+contract MultiRoundElection is Initializable, AccessControlUpgradeable, ERC2771ContextUpgradeable, UUPSUpgradeable {
     bytes32 public constant ORGANISER_ROLE = keccak256("ORGANISER_ROLE");
+    bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
     uint256 public constant BPS = 10_000;
 
     enum Mode {
@@ -94,10 +97,19 @@ contract MultiRoundElection is AccessControl, ERC2771Context {
     error BadReveal();
     error WrongMode();
 
-    constructor(address admin, address trustedForwarder) ERC2771Context(trustedForwarder) {
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {
+        _disableInitializers();
+    }
+
+    function initialize(address admin) external initializer {
+        __AccessControl_init();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(ORGANISER_ROLE, admin);
+        _grantRole(UPGRADER_ROLE, admin);
     }
+
+    function _authorizeUpgrade(address) internal override onlyRole(UPGRADER_ROLE) {}
 
     // ------------------------------------------------------------------ organiser
 
@@ -325,15 +337,15 @@ contract MultiRoundElection is AccessControl, ERC2771Context {
         emit ElectionFailed(electionId, e.round, reason);
     }
 
-    function _msgSender() internal view override(Context, ERC2771Context) returns (address) {
-        return ERC2771Context._msgSender();
+    function _msgSender() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (address) {
+        return ERC2771ContextUpgradeable._msgSender();
     }
 
-    function _msgData() internal view override(Context, ERC2771Context) returns (bytes calldata) {
-        return ERC2771Context._msgData();
+    function _msgData() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (bytes calldata) {
+        return ERC2771ContextUpgradeable._msgData();
     }
 
-    function _contextSuffixLength() internal view override(Context, ERC2771Context) returns (uint256) {
-        return ERC2771Context._contextSuffixLength();
+    function _contextSuffixLength() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (uint256) {
+        return ERC2771ContextUpgradeable._contextSuffixLength();
     }
 }

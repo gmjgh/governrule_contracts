@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {OrgStructure} from "../../structure/OrgStructure.sol";
+import {MandateRegistry} from "../../modules/MandateRegistry.sol";
 
 /// @title UniversityModel
 /// @notice Reference configuration of a typical multi-institute technical university for OrgStructure.
@@ -40,6 +41,34 @@ library UniversityModel {
     bytes32 internal constant APPROVE_BUDGET = keccak256("action.approve-budget");
     bytes32 internal constant RECALL_RECTOR = keccak256("action.recall-rector");
     bytes32 internal constant APPROVE_DIRECTOR = keccak256("action.approve-director");
+
+    // Offices
+    bytes32 internal constant OFFICE_RECTOR = keccak256("office.rector");
+    bytes32 internal constant OFFICE_DIRECTOR = keccak256("office.director");
+    bytes32 internal constant OFFICE_COUNCIL_CHAIR = keccak256("office.council-chair");
+    bytes32 internal constant OFFICE_STUDENT_HEAD = keccak256("office.student-parliament-head");
+
+    // Record types
+    bytes32 internal constant RECORD_REGULATION = keccak256("record.regulation");
+    bytes32 internal constant RECORD_ORDER = keccak256("record.order");
+    bytes32 internal constant RECORD_MINUTES = keccak256("record.minutes");
+    bytes32 internal constant RECORD_DIPLOMA = keccak256("record.diploma");
+    bytes32 internal constant RECORD_ELECTION_RESULT = keccak256("record.election-result");
+
+    /// @notice Typical statute limits: rector 5-year terms, at most 2; student head 1-year terms, at most 2.
+    function configureMandates(MandateRegistry mandates) internal {
+        mandates.setOfficeRules(
+            UNIVERSITY, OFFICE_RECTOR, MandateRegistry.OfficeRules({maxTermSeconds: 5 * 365 days + 2 days, maxTerms: 2, singleHolder: true})
+        );
+        mandates.setOfficeRules(
+            STUDENT_PARLIAMENT,
+            OFFICE_STUDENT_HEAD,
+            MandateRegistry.OfficeRules({maxTermSeconds: 366 days, maxTerms: 2, singleHolder: true})
+        );
+        mandates.setOfficeRules(
+            ACADEMIC_COUNCIL, OFFICE_COUNCIL_CHAIR, MandateRegistry.OfficeRules({maxTermSeconds: 5 * 365 days + 2 days, maxTerms: 0, singleHolder: true})
+        );
+    }
 
     function configure(OrgStructure org) internal {
         org.setKindName(KIND_UNIVERSITY, "University");

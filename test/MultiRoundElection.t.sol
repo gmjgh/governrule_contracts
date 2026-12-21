@@ -11,7 +11,9 @@ contract MultiRoundElectionTest is UniversityFixture {
 
     function setUp() public {
         _deployOrg();
-        elections = new MultiRoundElection(admin, address(0));
+        elections = MultiRoundElection(
+            _proxy(address(new MultiRoundElection(address(0))), abi.encodeCall(MultiRoundElection.initialize, (admin)))
+        );
         cands.push(makeAddr("candidate0"));
         cands.push(makeAddr("candidate1"));
         cands.push(makeAddr("candidate2"));

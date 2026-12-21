@@ -93,3 +93,27 @@ contract ChainContractsTest is Test {
         assertEq(validators.validatorInfo(node).stake, 6 ether);
     }
 }
+
+contract GasExemptionLayoutTest is Test {
+    /// The Besu fork reads these slots directly; this test pins the layout.
+    function test_storageLayoutMatchesClient() public {
+        address governance = makeAddr("governance");
+        GasExemptionRegistry gas = new GasExemptionRegistry(governance, 5_000_000, 50_000_000, 7200);
+        address sender = 0x1111111111111111111111111111111111111111;
+        vm.prank(governance);
+        gas.setExemption(sender, true, 1_000_000, 0, 2000);
+
+        uint256 defaults = uint256(vm.load(address(gas), bytes32(uint256(1))));
+        assertEq(uint64(defaults), 5_000_000);
+        assertEq(uint64(defaults >> 64), 50_000_000);
+        assertEq(uint64(defaults >> 128), 7200);
+
+        bytes32 slot = keccak256(abi.encode(sender, uint256(2)));
+        assertEq(slot, 0x06bb1b9bc4293ba066a12274418b7ea4df183c2e4e6b39591987369520ca3956);
+        uint256 packed = uint256(vm.load(address(gas), slot));
+        assertEq(packed & 0xff, 1);
+        assertEq(uint64(packed >> 8), 1_000_000);
+        assertEq(uint64(packed >> 72), 0);
+        assertEq(uint64(packed >> 136), 2000);
+    }
+}

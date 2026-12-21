@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
 import {IHierarchyTokenStructure} from "../interfaces/IHierarchyTokenStructure.sol";
 import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenStructureSnapshots.sol";
@@ -14,10 +16,19 @@ import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenSt
 /// at a snapshot block. When a unit has quotas enabled, each group carries a fixed share of the unit's total
 /// voting weight (for example 75% academic staff, 10% other staff, 15% students) and that share is split evenly
 /// between the group's members. Without quotas every member weighs 1.
-contract OrgStructure is AccessControl, IHierarchyTokenStructure, IHierarchyTokenStructureSnapshots {
+/// Other modules (voting, records, mandates, budgets) read membership from here, so the same structure serves
+/// any kind of decision, not only votes. Upgradeable (UUPS); upgrades need UPGRADER_ROLE (give it to governance).
+contract OrgStructure is
+    Initializable,
+    AccessControlUpgradeable,
+    UUPSUpgradeable,
+    IHierarchyTokenStructure,
+    IHierarchyTokenStructureSnapshots
+{
     using Checkpoints for Checkpoints.Trace256;
 
     bytes32 public constant REGISTRAR_ROLE = keccak256("REGISTRAR_ROLE");
+    bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
     uint256 public constant BPS = 10_000;
     uint256 public constant WEIGHT_SCALE = 1e18;
     /// @dev Group 0 means "not a member". Groups 1..MAX_GROUP are usable.
@@ -61,11 +72,20 @@ contract OrgStructure is AccessControl, IHierarchyTokenStructure, IHierarchyToke
     error InvalidQuotas();
     error ZeroAddress();
 
-    constructor(address admin) {
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(address admin) external initializer {
         if (admin == address(0)) revert ZeroAddress();
+        __AccessControl_init();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(REGISTRAR_ROLE, admin);
+        _grantRole(UPGRADER_ROLE, admin);
     }
+
+    function _authorizeUpgrade(address) internal override onlyRole(UPGRADER_ROLE) {}
 
     // ------------------------------------------------------------------ configuration
 
