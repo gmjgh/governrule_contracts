@@ -5,6 +5,7 @@ export { TokenStructureVotingRulesAbi } from "./TokenStructureVotingRules.js";
 export { MultiRoundElectionAbi } from "./MultiRoundElection.js";
 export { RecordRegistryAbi } from "./RecordRegistry.js";
 export { MandateRegistryAbi } from "./MandateRegistry.js";
+export { IdentityRegistryAbi } from "./IdentityRegistry.js";
 export { GasExemptionRegistryAbi } from "./GasExemptionRegistry.js";
 export { ValidatorRegistryAbi } from "./ValidatorRegistry.js";
 export { ERC2771ForwarderAbi } from "./ERC2771Forwarder.js";

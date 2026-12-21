@@ -7,15 +7,18 @@ import type { Config } from "./config.js";
 import { Relayer } from "./relayer.js";
 import { chat, type ChatMessage } from "./chat.js";
 import { openApi } from "./openapi.js";
+import { Auth, type AuthConfig } from "./auth.js";
+import nodemailer from "nodemailer";
 
 const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const sig = z.string().regex(/^0x[0-9a-fA-F]+$/);
 
-export function createApp(config: Config) {
+export function createApp(config: Config, overrides: { sendEmail?: (to: string, link: string) => Promise<void> } = {}) {
   const client = new UniversitasClient({ rpcUrl: config.RPC_URL, deployment: config.deployment });
   const relayer = config.RELAYER_PRIVATE_KEY ? new Relayer(client, config.RELAYER_PRIVATE_KEY as Hex, config.RPC_URL) : null;
   const app = new Hono();
+  const auth = config.AUTH_SECRET ? new Auth(authConfig(config, overrides.sendEmail), client, config.RPC_URL) : null;
 
   app.use("*", cors({ origin: config.CORS_ORIGIN }));
   app.onError((err, c) => {
@@ -116,6 +119,29 @@ export function createApp(config: Config) {
     return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
   });
 
+  // ---------------------------------------------------------------- sign-in (SSO, email link, Diia) and wallet binding
+  const needAuth = () => {
+    if (!auth) throw new Error("sign-in not configured: set AUTH_SECRET");
+    return auth;
+  };
+  app.get("/auth/nonce", (c) => c.json({ nonce: needAuth().nonce(), chainId: client.deployment.chainId, domain: new URL(config.PUBLIC_URL).host }));
+  app.get("/auth/oidc/start", async (c) => c.redirect(await needAuth().oidcStart()));
+  app.get("/auth/oidc/callback", async (c) => {
+    const ticket = await needAuth().oidcCallback(z.string().parse(c.req.query("code")), z.string().parse(c.req.query("state")));
+    return c.redirect(`${config.WEB_URL}/#ticket=${ticket}`);
+  });
+  app.post("/auth/email/start", async (c) => {
+    await needAuth().emailStart(z.object({ email: z.string().email() }).parse(await c.req.json()).email);
+    return c.json({ sent: true });
+  });
+  app.post("/auth/email/verify", async (c) => c.json({ ticket: await needAuth().emailVerify(z.object({ token: z.string() }).parse(await c.req.json()).token) }));
+  app.get("/auth/diia/start", async (c) => c.redirect(await needAuth().diiaStart()));
+  app.post("/auth/bind", async (c) => {
+    const b = z.object({ ticket: z.string(), message: z.string(), signature: sig }).parse(await c.req.json());
+    return json(c, await needAuth().bind({ ...b, signature: b.signature as Hex }));
+  });
+  app.get("/accounts/:account/identity", async (c) => json(c, await client.identityStatus(addr.parse(c.req.param("account")) as Address)));
+
   // ---------------------------------------------------------------- tools and chat
   app.get("/tools", (c) => c.json(tools.map((t) => ({ name: t.name, description: t.description, write: Boolean(t.write), inputSchema: toolJsonSchema(t) }))));
   app.post("/tools/:name", async (c) => json(c, await runTool(client, c.req.param("name"), await c.req.json().catch(() => ({})))));
@@ -135,4 +161,26 @@ export function createApp(config: Config) {
   });
 
   return app;
+}
+
+function authConfig(config: Config, sendEmail?: (to: string, link: string) => Promise<void>): AuthConfig {
+  const transport = config.SMTP_URL ? nodemailer.createTransport(config.SMTP_URL) : null;
+  const send =
+    sendEmail ??
+    (transport
+      ? async (to: string, link: string) => {
+          await transport.sendMail({ from: config.EMAIL_FROM, to, subject: "Universitas sign-in link", text: `Open this link to sign in (valid for 15 minutes):\n${link}` });
+        }
+      : undefined);
+  const domains = config.EMAIL_DOMAINS.split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+  return {
+    secret: config.AUTH_SECRET!,
+    publicUrl: config.PUBLIC_URL,
+    webUrl: config.WEB_URL,
+    verifierPrivateKey: config.VERIFIER_PRIVATE_KEY as Hex | undefined,
+    oidc: config.OIDC_ISSUER && config.OIDC_CLIENT_ID && config.OIDC_CLIENT_SECRET
+      ? { issuer: config.OIDC_ISSUER, clientId: config.OIDC_CLIENT_ID, clientSecret: config.OIDC_CLIENT_SECRET }
+      : undefined,
+    email: send && domains.length ? { allowedDomains: domains, send } : undefined,
+  };
 }

@@ -11,6 +11,17 @@ const Env = z.object({
   /** Comma-separated keys for server-to-server calls. When empty, relay endpoints are open (devnet). */
   API_KEYS: z.string().default(""),
   CORS_ORIGIN: z.string().default("*"),
+  /** Sign-in. AUTH_SECRET signs tickets and sessions; the verifier key holds IDENTITY_VERIFIER_ROLE. */
+  AUTH_SECRET: z.string().min(32).optional(),
+  PUBLIC_URL: z.string().url().default("http://localhost:8787"),
+  WEB_URL: z.string().url().default("http://localhost:5173"),
+  VERIFIER_PRIVATE_KEY: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
+  OIDC_ISSUER: z.string().url().optional(),
+  OIDC_CLIENT_ID: z.string().optional(),
+  OIDC_CLIENT_SECRET: z.string().optional(),
+  SMTP_URL: z.string().optional(),
+  EMAIL_FROM: z.string().default("Universitas <no-reply@localhost>"),
+  EMAIL_DOMAINS: z.string().default(""),
   /** Chat harness: anthropic | openai | gemini | openai-compatible (an internal model, e.g. vLLM or Ollama). */
   LLM_PROVIDER: z.enum(["anthropic", "openai", "gemini", "openai-compatible"]).optional(),
   LLM_API_KEY: z.string().optional(),

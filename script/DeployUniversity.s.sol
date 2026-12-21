@@ -12,6 +12,7 @@ import {IHierarchyTokenStructure} from "../contracts/interfaces/IHierarchyTokenS
 import {MultiRoundElection} from "../contracts/elections/MultiRoundElection.sol";
 import {RecordRegistry} from "../contracts/modules/RecordRegistry.sol";
 import {MandateRegistry} from "../contracts/modules/MandateRegistry.sol";
+import {IdentityRegistry} from "../contracts/modules/IdentityRegistry.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
@@ -27,6 +28,7 @@ contract DeployUniversity is Script {
     MultiRoundElection internal elections;
     RecordRegistry internal records;
     MandateRegistry internal mandates;
+    IdentityRegistry internal identity;
     GasExemptionRegistry internal gas;
     ValidatorRegistry internal validators;
 
@@ -55,6 +57,7 @@ contract DeployUniversity is Script {
         vm.serializeAddress(k, "elections", address(elections));
         vm.serializeAddress(k, "records", address(records));
         vm.serializeAddress(k, "mandates", address(mandates));
+        vm.serializeAddress(k, "identity", address(identity));
         vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
         string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
@@ -76,6 +79,7 @@ contract DeployUniversity is Script {
         );
         records = RecordRegistry(_proxy(address(new RecordRegistry()), abi.encodeCall(RecordRegistry.initialize, (admin))));
         mandates = MandateRegistry(_proxy(address(new MandateRegistry()), abi.encodeCall(MandateRegistry.initialize, (admin))));
+        identity = IdentityRegistry(_proxy(address(new IdentityRegistry()), abi.encodeCall(IdentityRegistry.initialize, (admin))));
         gas = new GasExemptionRegistry(admin, 5_000_000, 50_000_000, 7_200);
         address[] memory initialValidators = new address[](1);
         initialValidators[0] = admin;
@@ -89,6 +93,7 @@ contract DeployUniversity is Script {
         modules.setModule(keccak256("elections"), address(elections), "elections", "");
         modules.setModule(keccak256("records"), address(records), "records", "");
         modules.setModule(keccak256("mandates"), address(mandates), "mandates", "");
+        modules.setModule(keccak256("identity"), address(identity), "identity", "");
         modules.setModule(keccak256("chain.gas-exemptions"), address(gas), "chain", "");
         modules.setModule(keccak256("chain.validators"), address(validators), "chain", "");
     }
@@ -97,6 +102,11 @@ contract DeployUniversity is Script {
         UniversityModel.configure(org);
         UniversityModel.configureMandates(mandates);
         gas.setExemption(address(forwarder), true, 0, 0, 0);
+        identity.setProvider(keccak256("identity.university-sso"), "university-sso", true, 365 days);
+        identity.setProvider(keccak256("identity.diia"), "diia", true, 365 days);
+        identity.setProvider(keccak256("identity.email"), "email", true, 180 days);
+        identity.setProvider(keccak256("identity.university-key"), "university-key", true, 0);
+        identity.grantRole(identity.VERIFIER_ROLE(), msg.sender); // replace with the API's verifier key
         rules.configureRule(
             UniversityModel.APPROVE_REGULATION,
             TokenStructureVotingRules.RuleConfig({
@@ -126,6 +136,7 @@ contract DeployUniversity is Script {
         console2.log("elections", address(elections));
         console2.log("records", address(records));
         console2.log("mandates", address(mandates));
+        console2.log("identity", address(identity));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");

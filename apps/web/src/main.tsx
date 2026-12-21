@@ -3,10 +3,10 @@ import { createRoot } from "react-dom/client";
 import { api } from "./api";
 import { t, type Lang } from "./i18n";
 import { connectBrowserWallet, devnetWallet, DEVNET_ACCOUNTS, type Wallet } from "./wallet";
-import { Chat, Elections, Organisation, Proposals, Verify } from "./views";
+import { Chat, Elections, Organisation, Proposals, SignIn, Verify } from "./views";
 import "./style.css";
 
-const tabs = ["org", "proposals", "elections", "verify", "chat"] as const;
+const tabs = ["org", "proposals", "elections", "verify", "chat", "signin"] as const;
 type Tab = (typeof tabs)[number];
 
 function App() {
@@ -56,6 +56,7 @@ function App() {
         {tab === "elections" && <Elections lang={lang} wallet={wallet} />}
         {tab === "verify" && <Verify lang={lang} />}
         {tab === "chat" && <Chat lang={lang} wallet={wallet} />}
+        {tab === "signin" && <SignIn lang={lang} wallet={wallet} />}
       </main>
     </div>
   );

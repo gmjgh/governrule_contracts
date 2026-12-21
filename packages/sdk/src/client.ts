@@ -19,6 +19,7 @@ import {
   GasExemptionRegistryAbi,
   ValidatorRegistryAbi,
   ERC2771ForwarderAbi,
+  IdentityRegistryAbi,
 } from "./abis/index.js";
 import type { Deployment } from "./deployment.js";
 
@@ -322,6 +323,26 @@ export class UniversitasClient {
     return Promise.all(
       ids.map(async (mid) => ({ id: mid, ...(await this.read<Record<string, unknown>>(this.deployment.mandates, MandateRegistryAbi, "getMandate", [mid])) })),
     );
+  }
+
+  // ---------------------------------------------------------------- identity
+
+  async identityStatus(account: Address) {
+    const [verified, providerIds] = await Promise.all([
+      this.read<boolean>(this.deployment.identity, IdentityRegistryAbi, "isVerifiedByAny", [account]),
+      this.read<Hex[]>(this.deployment.identity, IdentityRegistryAbi, "providersOf", [account]),
+    ]);
+    const bindings = await Promise.all(
+      providerIds.map(async (providerId) => {
+        const [binding, provider, active] = await Promise.all([
+          this.read<{ identityCommitment: Hex; verifiedAt: bigint; expiresAt: bigint; revoked: boolean }>(this.deployment.identity, IdentityRegistryAbi, "bindingOf", [account, providerId]),
+          this.read<readonly [boolean, bigint, string]>(this.deployment.identity, IdentityRegistryAbi, "providers", [providerId]),
+          this.read<boolean>(this.deployment.identity, IdentityRegistryAbi, "isVerified", [account, providerId]),
+        ]);
+        return { providerId, provider: provider[2], active, verifiedAt: binding.verifiedAt, expiresAt: binding.expiresAt, revoked: binding.revoked };
+      }),
+    );
+    return { account, verified, bindings };
   }
 
   // ---------------------------------------------------------------- chain contracts

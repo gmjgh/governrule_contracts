@@ -22,6 +22,19 @@ Everything around the contracts lives in this repository as npm workspaces:
 - **Any LLM.** `LLM_PROVIDER` is `anthropic`, `openai`, `gemini` or `openai-compatible` (an internal model served by
   vLLM, Ollama or similar, via `LLM_BASE_URL`). `LLM_MODEL` and `LLM_API_KEY` are required for hosted providers.
 
+## Sign-in
+
+Without a user database, in two steps:
+
+1. The person proves who they are: university SSO (any OpenID Connect provider, with PKCE), an email link to an
+   allowed domain (no passwords are stored), or Diia (needs the university's Diia partner credentials; the adapter
+   is a placeholder until then). University-issued keys are bound directly by the registry admin.
+2. The person signs a Sign-In with Ethereum message. The API checks both and calls `IdentityRegistry.bind`,
+   which stores only a salted commitment, never names or emails.
+
+Settings: `AUTH_SECRET`, `VERIFIER_PRIVATE_KEY` (holds `IDENTITY_VERIFIER_ROLE`), `PUBLIC_URL`, `WEB_URL`,
+`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `SMTP_URL`, `EMAIL_FROM`, `EMAIL_DOMAINS`.
+
 ## Run it locally
 
 ```bash
@@ -56,6 +69,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 
 ## Not done yet
 
-- University SSO and Diia sign-in mapped to on-chain identity (the API has API keys only).
+- The Diia adapter (needs partner credentials) and password sign-in (needs a decision on where passwords live).
 - Commit-reveal and encrypted ballots in the web app; the post-quantum design is in the roadmap doc.
 - Streaming chat replies and conversation history storage (history stays in the browser).

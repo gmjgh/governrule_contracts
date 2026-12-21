@@ -36,6 +36,12 @@ export const University = {
     councilChair: id("office.council-chair"),
     studentHead: id("office.student-parliament-head"),
   },
+  identityProviders: {
+    universitySso: id("identity.university-sso"),
+    diia: id("identity.diia"),
+    email: id("identity.email"),
+    universityKey: id("identity.university-key"),
+  },
   records: {
     regulation: id("record.regulation"),
     order: id("record.order"),

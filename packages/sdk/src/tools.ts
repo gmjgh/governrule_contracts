@@ -119,6 +119,12 @@ export const tools = [
     run: (c, a) => c.currentHolders(a.unitId as Hex, a.officeId as Hex),
   }),
   tool({
+    name: "get_identity_status",
+    description: "Whether an account is linked to a verified identity (university SSO, Diia, email or a university-issued key). Shows providers and expiry, never personal data.",
+    input: z.object({ account: addr }),
+    run: (c, a) => c.identityStatus(a.account as Address),
+  }),
+  tool({
     name: "prepare_proposal_vote",
     description:
       "Prepare a vote on a proposal for the person to sign. Does NOT vote: returns a signature request the person must approve in their wallet. support: 0 against, 1 for, 2 abstain.",

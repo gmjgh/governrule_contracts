@@ -198,3 +198,64 @@ export function Chat({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
     </div>
   );
 }
+
+export function SignIn({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
+  const [email, setEmail] = useState("");
+  const [ticket, setTicket] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const [identity, setIdentity] = useState<any>(null);
+  useEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const query = new URLSearchParams(window.location.search);
+    if (hash.get("ticket")) setTicket(hash.get("ticket"));
+    const emailToken = query.get("email_token");
+    if (emailToken) post("/auth/email/verify", { token: emailToken }).then((r) => setTicket(r.ticket)).catch((e) => setStatus(e.message));
+  }, []);
+  useEffect(() => {
+    if (wallet) api(`/accounts/${wallet.address}/identity`).then(setIdentity).catch(() => setIdentity(null));
+  }, [wallet, status]);
+  async function bind() {
+    if (!wallet || !ticket) return;
+    try {
+      const { nonce, chainId, domain } = await api("/auth/nonce");
+      const { createSiweMessage } = await import("viem/siwe");
+      const base = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8787";
+      const message = createSiweMessage({ address: wallet.address, chainId, domain, nonce, uri: base, version: "1" });
+      const signature = await wallet.client.signMessage({ account: wallet.client.account ?? wallet.address, message });
+      const res = await post("/auth/bind", { ticket, message, signature });
+      setStatus(`✓ ${res.provider}`);
+      setTicket(null);
+    } catch (e: any) {
+      setStatus(e.message);
+    }
+  }
+  const base = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8787";
+  return (
+    <div>
+      {identity && (
+        <p className="status">
+          {identity.verified ? "✓ " + t(lang, "verified") : t(lang, "notVerified")} {identity.bindings.map((b: any) => b.provider).join(", ")}
+        </p>
+      )}
+      <div className="card">
+        <h3>1. {t(lang, "proveIdentity")}</h3>
+        <div className="row">
+          <a href={`${base}/auth/oidc/start`}><button>{t(lang, "universitySso")}</button></a>
+          <a href={`${base}/auth/diia/start`}><button>Дія</button></a>
+        </div>
+        <div className="row">
+          <input className="grow" type="email" value={email} placeholder="name@university" onChange={(e) => setEmail(e.target.value)} />
+          <button onClick={() => post("/auth/email/start", { email }).then(() => setStatus(t(lang, "checkEmail"))).catch((e) => setStatus(e.message))}>
+            {t(lang, "emailLink")}
+          </button>
+        </div>
+      </div>
+      <div className="card">
+        <h3>2. {t(lang, "linkWallet")}</h3>
+        <button disabled={!wallet || !ticket} onClick={bind}>{t(lang, "linkWallet")}</button>
+        {!ticket && <p className="muted">{t(lang, "needTicket")}</p>}
+      </div>
+      {status && <p className="status">{status}</p>}
+    </div>
+  );
+}

@@ -29,6 +29,15 @@ const dict = {
   turnout: { uk: "Явка", en: "Turnout" },
   winner: { uk: "Переможець", en: "Winner" },
   round: { uk: "Тур", en: "Round" },
+  signin: { uk: "Вхід", en: "Sign in" },
+  verified: { uk: "Особу підтверджено", en: "Identity verified" },
+  notVerified: { uk: "Особу не підтверджено", en: "Identity not verified" },
+  proveIdentity: { uk: "Підтвердіть особу", en: "Prove who you are" },
+  universitySso: { uk: "Університетський вхід", en: "University sign-in" },
+  emailLink: { uk: "Надіслати посилання", en: "Email me a link" },
+  checkEmail: { uk: "Перевірте пошту.", en: "Check your email." },
+  linkWallet: { uk: "Прив'язати гаманець", en: "Link your wallet" },
+  needTicket: { uk: "Спершу підтвердіть особу.", en: "Prove your identity first." },
 } as const;
 
 export type Key = keyof typeof dict;

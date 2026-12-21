@@ -11,6 +11,7 @@ const contracts = {
   MultiRoundElection: "MultiRoundElection.sol",
   RecordRegistry: "RecordRegistry.sol",
   MandateRegistry: "MandateRegistry.sol",
+  IdentityRegistry: "IdentityRegistry.sol",
   GasExemptionRegistry: "GasExemptionRegistry.sol",
   ValidatorRegistry: "ValidatorRegistry.sol",
   ERC2771Forwarder: "ERC2771Forwarder.sol",
