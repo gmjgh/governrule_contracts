@@ -1,6 +1,6 @@
 import type React from "react";
 import { useEffect, useState } from "react";
-import { keccak256 } from "viem";
+import { keccak256, encodeAbiParameters, toHex } from "viem";
 import { api, post } from "./api";
 import { t, type Lang } from "./i18n";
 import { signTyped, type Wallet } from "./wallet";
@@ -84,6 +84,44 @@ export function Proposals({ lang, wallet }: { lang: Lang; wallet: Wallet | null 
 export function Elections({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
   const { data, error, reload } = useLoad<{ items: any[] }>("/elections");
   const [status, setStatus] = useState("");
+  async function relay(path: string) {
+    const typed = await api(path);
+    const signature = await signTyped(wallet!, typed);
+    return post("/relay/forward", { request: typed.message, signature });
+  }
+  // Secret ballot (commit-reveal): the choice and salt stay in this browser until the reveal window.
+  async function commit(e: any, candidateIndex: number) {
+    if (!wallet) return setStatus(t(lang, "needsWallet"));
+    try {
+      setStatus("…");
+      const salt = toHex(crypto.getRandomValues(new Uint8Array(32)));
+      const commitment = keccak256(
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "uint8" }, { type: "address" }, { type: "uint256" }, { type: "bytes32" }],
+          [BigInt(e.id), e.round, wallet.address, BigInt(candidateIndex), salt],
+        ),
+      );
+      localStorage.setItem(`ballot:${e.id}:${e.round}:${wallet.address}`, JSON.stringify({ candidateIndex, salt }));
+      const tx = await relay(`/typed-data/election-commit?electionId=${e.id}&commitment=${commitment}&voter=${wallet.address}`);
+      setStatus(`✓ ${t(lang, "committed")} ${short(tx.transactionHash)}`);
+      reload();
+    } catch (err: any) {
+      setStatus(err.message);
+    }
+  }
+  async function reveal(e: any) {
+    if (!wallet) return setStatus(t(lang, "needsWallet"));
+    const saved = localStorage.getItem(`ballot:${e.id}:${e.round}:${wallet.address}`);
+    if (!saved) return setStatus(t(lang, "noSavedBallot"));
+    try {
+      const { candidateIndex, salt } = JSON.parse(saved);
+      const tx = await relay(`/typed-data/election-reveal?electionId=${e.id}&candidateIndex=${candidateIndex}&salt=${salt}&voter=${wallet.address}`);
+      setStatus(`✓ ${t(lang, "revealed")} ${short(tx.transactionHash)}`);
+      reload();
+    } catch (err: any) {
+      setStatus(err.message);
+    }
+  }
   async function vote(electionId: string, candidateIndex: number) {
     if (!wallet) return setStatus(t(lang, "needsWallet"));
     try {
@@ -109,12 +147,18 @@ export function Elections({ lang, wallet }: { lang: Lang; wallet: Wallet | null 
             {e.status} · {t(lang, "round")} {e.round} · {t(lang, "turnout")} {pct(e.turnoutWeight, e.eligibleWeight)}
             {e.status === "Decided" && ` · ${t(lang, "winner")} ${short(e.winner)}`}
           </p>
+          {Number(e.config.mode) === 1 && <p className="muted">{t(lang, "secretBallot")}</p>}
           {e.candidates.map((c: any) => (
             <div className="row" key={c.index}>
               <span className="grow">{short(c.address)} · {pct(c.votes, e.eligibleWeight)}</span>
-              {e.status === "Active" && <button onClick={() => vote(e.id, c.index)}>{t(lang, "voteCandidate")}</button>}
+              {e.status === "Active" && (Number(e.config.mode) === 1
+                ? <button onClick={() => commit(e, c.index)}>{t(lang, "voteCandidate")}</button>
+                : <button onClick={() => vote(e.id, c.index)}>{t(lang, "voteCandidate")}</button>)}
             </div>
           ))}
+          {e.status === "Active" && Number(e.config.mode) === 1 && (
+            <button onClick={() => reveal(e)}>{t(lang, "reveal")}</button>
+          )}
         </div>
       ))}
     </div>

@@ -82,6 +82,22 @@ contract SeedDemo is Script {
             candidates,
             "Rector election (demo)"
         );
+        elections.createElection(
+            MultiRoundElection.Config({
+                electorate: IHierarchyTokenStructureSnapshots(org),
+                contextId: UNI,
+                mode: MultiRoundElection.Mode.CommitReveal,
+                start: uint64(block.timestamp + 60),
+                votingDuration: 3 days,
+                revealDuration: 2 days,
+                runoffDelay: 7 days,
+                turnoutBps: 5000,
+                round1Bps: 5000,
+                runoffBps: 5000
+            }),
+            candidates,
+            "Student parliament head (demo, secret ballot)"
+        );
         vm.stopBroadcast();
 
         vm.startBroadcast(ACADEMIC1_KEY);

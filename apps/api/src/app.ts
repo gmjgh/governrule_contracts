@@ -97,6 +97,15 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return json(c, await client.forwardRequestTypedData(q.voter as Address, client.deployment.elections, client.electionVoteCalldata(q.electionId, q.candidateIndex)));
   });
 
+  app.get("/typed-data/election-commit", async (c) => {
+    const q = z.object({ electionId: z.coerce.bigint(), commitment: hex32, voter: addr }).parse(c.req.query());
+    return json(c, await client.forwardRequestTypedData(q.voter as Address, client.deployment.elections, client.electionCommitCalldata(q.electionId, q.commitment as Hex)));
+  });
+  app.get("/typed-data/election-reveal", async (c) => {
+    const q = z.object({ electionId: z.coerce.bigint(), candidateIndex: z.coerce.number().int().min(0), salt: hex32, voter: addr }).parse(c.req.query());
+    return json(c, await client.forwardRequestTypedData(q.voter as Address, client.deployment.elections, client.electionRevealCalldata(q.electionId, q.candidateIndex, q.salt as Hex)));
+  });
+
   // ---------------------------------------------------------------- relayer (gasless for the voter)
   app.post("/relay/ballot", async (c) => {
     requireKey(c.req.header("x-api-key"));

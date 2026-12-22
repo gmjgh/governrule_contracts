@@ -68,6 +68,31 @@ suite("api on devnet", () => {
     expect(BigInt(election.candidates[0].votes)).toBe(2500n * 10n ** 18n);
   });
 
+  it("runs a secret ballot: commit, then reveal after voting closes", async () => {
+    const voter = privateKeyToAccount("0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a"); // staff 1
+    const { encodeAbiParameters, keccak256 } = await import("viem");
+    const salt = ("0x" + "ab".repeat(32)) as `0x${string}`;
+    const commitment = keccak256(encodeAbiParameters(
+      [{ type: "uint256" }, { type: "uint8" }, { type: "address" }, { type: "uint256" }, { type: "bytes32" }],
+      [2n, 1, voter.address, 1n, salt],
+    ));
+    const relay = async (path: string) => {
+      const typed = await get(path);
+      const m = typed.message;
+      const signature = await voter.signTypedData({
+        domain: typed.domain, types: typed.types, primaryType: "ForwardRequest",
+        message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
+      });
+      return app.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: m, signature }) });
+    };
+    expect((await relay(`/typed-data/election-commit?electionId=2&commitment=${commitment}&voter=${voter.address}`)).status).toBe(200);
+    expect(BigInt((await get("/elections/2")).candidates[1].votes)).toBe(0n); // hidden until revealed
+    await fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "evm_increaseTime", params: [3 * 86_400] }) });
+    await fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "evm_mine", params: [] }) });
+    expect((await relay(`/typed-data/election-reveal?electionId=2&candidateIndex=1&salt=${salt}&voter=${voter.address}`)).status).toBe(200);
+    expect(BigInt((await get("/elections/2")).candidates[1].votes)).toBe(1000n * 10n ** 18n);
+  });
+
   it("refuses to relay an invalid signature", async () => {
     const res = await app.request("/relay/ballot", {
       method: "POST",
