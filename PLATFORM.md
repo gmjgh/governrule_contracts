@@ -8,7 +8,9 @@ Everything around the contracts lives in this repository as npm workspaces:
 | `apps/api` | REST API (OpenAPI at `/openapi.json`), gasless relayer, AI chat harness |
 | `apps/mcp` | MCP server for other AI assistants (stdio or streamable HTTP) |
 | `apps/web` | Web app in Ukrainian and English: organisation, proposals, elections, history, uCredit allowance, document verification, public anchors, AI chat |
-| `packages/pqballot` | Post-quantum encrypted ballots: LWE encryption, weighted tally, trustee decryption, hybrid schemes, scheme registry |
+| `packages/pqballot` | Post-quantum encrypted ballots: LWE encryption, weighted tally, trustee decryption, hybrid schemes, scheme registry, validity proofs |
+| `crates/pqballot-wasm` | The LWE encryption in Rust, compiled to WebAssembly |
+| `crates/pqballot-stark` | Zero-knowledge STARK proof that a ballot is valid (Plonky3), native and WebAssembly |
 | `apps/anchor` | Free hourly anchoring of block hashes in Bitcoin through OpenTimestamps |
 | `apps/bench` | Load test for the thesis measurements |
 | `scripts/devnet.sh` | Local chain with the university deployment and demo data |
@@ -93,6 +95,11 @@ ones Deprecated or Broken, and each election pins its scheme. The default is a h
 independent schemes, so both must be broken to read it. Details, parameters, measurements and the gaps that the proof
 layer will close are in `docs/encrypted-ballot-spec.md`, section 12.
 
+Ballots of `lwe-regev-v1:n4096-goldilocks` also carry a zero-knowledge validity proof (one candidate, small
+randomness, bound to the election and the voter), made in the browser with `pqballot-stark.wasm`. The relayer
+refuses such a ballot without a valid proof. Encryption runs in WebAssembly (`crates/pqballot-wasm`): about 0.5 s for an
+n = 4096 ballot, and about 5 s more for its proof. Spec, section 13.
+
 Endpoints: `GET /crypto-schemes`, `GET /encrypted-elections`, `GET /encrypted-elections/:id`, `.../public-key`,
 `.../encrypted-sum`, `.../verify`, and `POST /typed-data/encrypted-ballot` to prepare a gasless ballot.
 Benchmark: `npm run bench -w @universitas/pqballot`.
@@ -159,6 +166,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- The proof layer for encrypted ballots (validity, private weights, correct decryption), k-of-m trustees and a
-  WebAssembly build of the encryption; see docs/encrypted-ballot-spec.md, section 12.5.
+- Checking ballot proofs in consensus (Besu precompile), private weights, proofs for hybrid ballots and for
+  decryption, and k-of-m trustees; see docs/encrypted-ballot-spec.md, sections 12.5 and 13.5.
 - Streaming chat replies and conversation history storage (history stays in the browser).

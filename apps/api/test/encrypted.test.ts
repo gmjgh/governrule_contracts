@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University } from "@universitas/sdk";
-import { castBallot, getScheme, hex, fromHex } from "@universitas/pqballot";
+import { castBallot, castProvenBallot, getScheme, hex, fromHex, initStark } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -43,7 +43,7 @@ suite("post-quantum encrypted election on devnet", () => {
   const rpcCall = (method: string, params: unknown[] = []) =>
     fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
 
-  it("runs the whole election and anyone can verify the result", async () => {
+  const runElection = async (SCHEME: string, proven: boolean) => {
     const scheme = getScheme(SCHEME);
     const schemes = await get("/crypto-schemes");
     expect(schemes.map((s: any) => s.name)).toContain(SCHEME);
@@ -79,17 +79,32 @@ suite("post-quantum encrypted election on devnet", () => {
 
     // 3. voters encrypt on their own device and the relayer submits for free
     const key = fromHex((await get(`/encrypted-elections/${id}/public-key`)).publicKey);
-    for (const v of VOTERS) {
-      const voter = privateKeyToAccount(v.key);
-      const ballot = hex(castBallot(scheme, key, 2, v.choice));
-      const typed = await (await app.request("/typed-data/encrypted-ballot", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ electionId: id, voter: voter.address, ballot }) })).json() as any;
+    const relayBallot = async (voterKey: Hex, ballot: string, proof: string) => {
+      const voter = privateKeyToAccount(voterKey);
+      const typed = await (await app.request("/typed-data/encrypted-ballot", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ electionId: id, voter: voter.address, ballot, proof }) })).json() as any;
       const m = typed.message;
       const signature = await voter.signTypedData({
         domain: typed.domain, types: typed.types, primaryType: "ForwardRequest",
         message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
       });
-      const res = await app.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: m, signature }) });
-      expect(res.status).toBe(200);
+      return app.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: m, signature }) });
+    };
+    for (const v of VOTERS) {
+      const voterAddress = privateKeyToAccount(v.key).address;
+      if (proven) {
+        const p = castProvenBallot(SCHEME, key, v.choice, BigInt(id), voterAddress);
+        if (v === VOTERS[0]) {
+          // the relayer refuses a ballot without its proof, and a proof made for another voter
+          expect((await relayBallot(v.key, hex(p.ballot), "0x")).status).toBe(400);
+          const other = castProvenBallot(SCHEME, key, v.choice, BigInt(id), privateKeyToAccount(VOTERS[1].key).address);
+          const refused = await relayBallot(v.key, hex(other.ballot), hex(other.proof));
+          expect(refused.status).toBe(400);
+          expect(((await refused.json()) as any).error).toMatch(/invalid ballot proof/);
+        }
+        expect((await relayBallot(v.key, hex(p.ballot), hex(p.proof))).status).toBe(200);
+      } else {
+        expect((await relayBallot(v.key, hex(castBallot(scheme, key, 2, v.choice)), "0x")).status).toBe(200);
+      }
     }
     const during = await get(`/encrypted-elections/${id}`);
     expect(during.voterCount).toBe("4");
@@ -113,5 +128,12 @@ suite("post-quantum encrypted election on devnet", () => {
     expect(after.status).toBe("Decided");
     expect(after.winner.toLowerCase()).toBe(candidates[1]);
     expect((await get(`/encrypted-elections/${id}/verify`)).matchesRecorded).toBe(true);
+  };
+
+  it("runs the whole election with hybrid encryption and anyone can verify the result", () => runElection(SCHEME, false));
+
+  it("runs it with proven ballots: every ballot carries a zero-knowledge validity proof", async () => {
+    await initStark();
+    await runElection("lwe-regev-v1:dev-goldilocks-n64", true);
   });
 });

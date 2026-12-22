@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 import type { Address, Hex } from "viem";
-import { UniversitasClient, toJson, tools, toolJsonSchema, runTool } from "@universitas/sdk";
+import { UniversitasClient, toJson, tools, toolJsonSchema, runTool, EncryptedElectionAbi } from "@universitas/sdk";
+import { decodeFunctionData } from "viem";
+import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, initStark } from "@universitas/pqballot";
 import type { Config } from "./config.js";
 import { Relayer } from "./relayer.js";
 import { chat, type ChatMessage } from "./chat.js";
@@ -128,8 +130,54 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     if (!allowedTargets.includes(b.request.to.toLowerCase())) {
       return c.json({ error: "the relayer only forwards calls to the voting, election, encrypted election and treasury modules" }, 400);
     }
+    if (b.request.to.toLowerCase() === client.deployment.encryptedElections.toLowerCase()) {
+      const refusal = await checkBallotProof(b.request.from as Address, b.request.data as Hex);
+      if (refusal) return c.json({ error: refusal }, 400);
+    }
     return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
   });
+
+  // ---------------------------------------------------------------- ballot proofs
+  // Ballots of a proof-capable scheme must carry a valid zero-knowledge proof. The relayer checks it before it pays
+  // for the transaction; a Besu precompile will make the same check part of consensus.
+  let starkReady: Promise<void> | null = null;
+  const keyCache = new Map<string, Uint8Array>();
+  async function checkBallotProof(voter: Address, data: Hex): Promise<string | null> {
+    let call;
+    try {
+      call = decodeFunctionData({ abi: EncryptedElectionAbi, data });
+    } catch {
+      return null; // not a call the proof check is about; the contract decides
+    }
+    if (call.functionName !== "castBallot") return null;
+    const [electionId, ballotHex, proofHex] = call.args as readonly [bigint, Hex, Hex];
+    let schemeId: string;
+    try {
+      schemeId = decodeBallot(pqFromHex(ballotHex)).schemeId;
+    } catch {
+      return "not a ballot envelope";
+    }
+    let scheme;
+    try {
+      scheme = getScheme(schemeId);
+    } catch {
+      return `unknown ballot scheme ${schemeId}`;
+    }
+    if (!supportsProofs(scheme)) return null;
+    if (proofHex === "0x") return `ballots of ${schemeId} need a validity proof`;
+    starkReady ??= initStark();
+    await starkReady;
+    const cacheKey = electionId.toString();
+    let key = keyCache.get(cacheKey);
+    if (!key) {
+      const k = await client.encryptedElectionPublicKey(electionId);
+      if (!k) return "the election's public key is not published yet";
+      key = pqFromHex(k);
+      keyCache.set(cacheKey, key);
+    }
+    const reason = verifyBallotProof(key, pqFromHex(ballotHex), pqFromHex(proofHex), electionId, voter);
+    return reason ? `invalid ballot proof: ${reason}` : null;
+  }
 
   // ---------------------------------------------------------------- sign-in (SSO, email link, Diia) and wallet binding
   const needAuth = () => {
@@ -186,9 +234,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.get("/encrypted-elections/:id/encrypted-sum", async (c) => json(c, await client.encryptedElectionSum(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
   app.get("/encrypted-elections/:id/verify", async (c) => json(c, await client.verifyEncryptedResult(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
   app.post("/typed-data/encrypted-ballot", async (c) => {
-    const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: sig.default("0x") }).parse(await c.req.json());
+    const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).default("0x") }).parse(await c.req.json());
     const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);
-    const gas = 500_000n + BigInt(Math.ceil((b.ballot.length / 2) * 40)); // calldata and log data for a large ballot
+    const gas = 500_000n + BigInt(Math.ceil(((b.ballot.length + b.proof.length) / 2) * 40)); // calldata, copies and log data
     return json(c, await client.forwardRequestTypedData(b.voter as Address, client.deployment.encryptedElections, data, gas));
   });
   app.get("/accounts/:account/allowance", async (c) => {

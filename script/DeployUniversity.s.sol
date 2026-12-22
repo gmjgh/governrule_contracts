@@ -256,7 +256,21 @@ contract DeployUniversity is Script {
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
+        // Ballots of this scheme carry a zero-knowledge validity proof (crates/pqballot-stark). The relayer checks
+        // it today; a Besu precompile and an IBallotVerifier will check it in consensus.
+        cryptoSchemes.addScheme(
+            "lwe-regev-v1:n4096-goldilocks",
+            0xcef56ac3d089559bf6edb2878fdc6c6c13f10b90d133dcede9c9f36829e80588,
+            address(0),
+            "docs/encrypted-ballot-spec.md#13"
+        );
         if (block.chainid == 31337) {
+            cryptoSchemes.addScheme(
+                "lwe-regev-v1:dev-goldilocks-n64",
+                0x315768a5602725474e1c5f24149c5c755814f88af53b9fcbeed92982d1714592,
+                address(0),
+                "INSECURE test parameters"
+            );
             // Test-only schemes, fast enough for the devnet; never registered on a real network.
             cryptoSchemes.addScheme(
                 "lwe-regev-v1:dev-n128",

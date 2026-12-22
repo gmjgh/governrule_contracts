@@ -210,6 +210,23 @@ export const LWE_PARAMS = {
     floodBits: 26,
     note: "Candidate. Flooding leaves only a few bits of statistical hiding over the tally noise; confirm security with the lattice estimator.",
   },
+  /**
+   * n = 4096 over the Goldilocks prime 2^64 - 2^32 + 1, the field of the ballot proofs, so ballots of this scheme
+   * can carry a zero-knowledge validity proof. log q = 64 is well inside the HE Standard's 128-bit bound for n = 4096;
+   * flooding has about 15 bits of slack over the tally noise.
+   */
+  n4096goldilocks: {
+    name: "n4096-goldilocks",
+    n: 4096,
+    q: 0xffffffff00000001n,
+    t: T,
+    etaS: 1,
+    etaE: 21,
+    floodBits: 40,
+    note: "Candidate for proven ballots. Confirm with the lattice estimator.",
+  },
+  /** Goldilocks test set for fast proof tests. No security. */
+  devGoldilocks: { name: "dev-goldilocks-n64", n: 64, q: 0xffffffff00000001n, t: T, etaS: 1, etaE: 21, floodBits: 40, insecure: true, note: "Test parameters, no security." },
   /** n = 4096, log q = 100: within the HE Standard's quantum 128-bit bound, and room for 64-bit noise flooding. */
   n4096: {
     name: "n4096-q100",
@@ -244,6 +261,9 @@ export const schemes = {
   dev: registerScheme(new LweScheme(LWE_PARAMS.dev)),
   n2048: registerScheme(new LweScheme(LWE_PARAMS.n2048)),
   n4096: registerScheme(new LweScheme(LWE_PARAMS.n4096)),
+  /** Ballots of these two can carry a validity proof (see stark.ts). */
+  n4096goldilocks: registerScheme(new LweScheme(LWE_PARAMS.n4096goldilocks)),
+  devGoldilocks: registerScheme(new LweScheme(LWE_PARAMS.devGoldilocks)),
 };
 export const hybridSchemes = {
   /** Two independent dev keys: for testing the hybrid path only. */

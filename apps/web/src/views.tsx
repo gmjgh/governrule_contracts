@@ -4,7 +4,10 @@ import { keccak256, encodeAbiParameters, toHex, formatEther } from "viem";
 import { api, post, BASE } from "./api";
 import { t, kindName, historyKinds, type Lang } from "./i18n";
 import { signTyped, type Wallet } from "./wallet";
-import { castBallot, getScheme, hex as toHexBytes, fromHex } from "@universitas/pqballot";
+import { castBallot, castProvenBallot, getScheme, hex as toHexBytes, fromHex, initStark, supportsProofs } from "@universitas/pqballot";
+import starkUrl from "@universitas/pqballot/wasm/pqballot-stark.wasm?url";
+
+let starkLoading: Promise<void> | null = null;
 
 const short = (a?: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
 const pct = (part: string | number, whole: string | number) =>
@@ -177,8 +180,20 @@ export function EncryptedElections({ lang, wallet }: { lang: Lang; wallet: Walle
       const key = await api(`/encrypted-elections/${e.id}/public-key`).catch(() => null);
       if (!key) return setStatus(t(lang, "noKeyYet"));
       await new Promise((r) => setTimeout(r, 30)); // let the status message paint before the heavy work
-      const ballot = toHexBytes(castBallot(getScheme(e.scheme.name), fromHex(key.publicKey), e.candidates.length, choice));
-      const typed = await post("/typed-data/encrypted-ballot", { electionId: e.id, voter: wallet.address, ballot });
+      const scheme = getScheme(e.scheme.name);
+      let ballot: string;
+      let proof = "0x";
+      if (supportsProofs(scheme)) {
+        // the proof module (about 1 MB) loads on first use; the proof shows the ballot is valid without revealing it
+        starkLoading ??= initStark(fetch(starkUrl));
+        await starkLoading;
+        const proven = castProvenBallot(scheme.id, fromHex(key.publicKey), choice, BigInt(e.id), wallet.address);
+        ballot = toHexBytes(proven.ballot);
+        proof = toHexBytes(proven.proof);
+      } else {
+        ballot = toHexBytes(castBallot(scheme, fromHex(key.publicKey), e.candidates.length, choice));
+      }
+      const typed = await post("/typed-data/encrypted-ballot", { electionId: e.id, voter: wallet.address, ballot, proof });
       const signature = await signTyped(wallet, typed);
       const tx = await post("/relay/forward", { request: typed.message, signature });
       setStatus(`✓ ${t(lang, "ballotSent")} ${short(tx.transactionHash)}`);

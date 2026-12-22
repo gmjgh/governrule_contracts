@@ -97,7 +97,7 @@ describe("on-chain registry", () => {
   it("the deploy script registers the parameter hashes this library computes", async () => {
     const { readFileSync } = await import("node:fs");
     const script = readFileSync(new URL("../../../script/DeployUniversity.s.sol", import.meta.url), "utf8");
-    for (const scheme of [schemes.n4096, hybridSchemes.n4096n2048, schemes.dev, hybridSchemes.dev]) {
+    for (const scheme of [schemes.n4096, hybridSchemes.n4096n2048, schemes.n4096goldilocks, schemes.dev, hybridSchemes.dev, schemes.devGoldilocks]) {
       const at = script.indexOf(`"${scheme.id}"`);
       expect(at, scheme.id).toBeGreaterThan(0);
       expect(script.slice(at, at + 200)).toContain(paramsHash(scheme));

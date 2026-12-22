@@ -1,7 +1,7 @@
 # Weighted encrypted ballot: working specification (draft 0.2)
 
-Status: a working prototype of the encryption, tally, decryption and crypto agility exists (section 12). The
-zero-knowledge proofs of sections 6 and the hiding of the voter's group are not built yet. Parameters marked TBD
+Status: a working prototype of the encryption, tally, decryption and crypto agility exists (section 12), and a
+zero-knowledge validity proof for ballots (section 13). Hiding the voter's group (sections 5 and 6) is not built yet. Parameters marked TBD
 must be checked with a lattice security estimator before real use.
 
 ## 1. Goal
@@ -230,9 +230,77 @@ That is 13 to 26 times faster than plain TypeScript. Most of what remains is SHA
 
 | Gap | What a dishonest party could do in the prototype | Planned fix |
 | --- | --- | --- |
-| No ballot validity proof | A voter could encrypt a non-one-hot vector, for example extra weight for one candidate and negative for another. The "totals <= points cast" check catches some, not all | STARK for section 6, attached with `setVerifier` |
+| No ballot validity proof (closed for the Goldilocks schemes, section 13) | A voter could encrypt a non-one-hot vector, for example extra weight for one candidate and negative for another. The "totals <= points cast" check catches some, not all | the relayer now requires the proof; next, check it in consensus through a Besu precompile and `setVerifier` |
 | Weight is public | The voter's address and weight, hence their group, are visible (not their choice) | the Merkle-leaf registration and private weight of sections 5 and 6 |
 | No proof of correct partial decryption | A trustee could shift the result by a whole number of votes | a proof that `d_i = c1 S_i + flood` for the committed `S_i` |
 | n-of-n trustees | One trustee missing blocks the result (the election then fails after the decryption deadline) | k-of-m threshold, for example Shamir shares with cleared denominators |
 | Flooding of n2048 | Only a few bits of statistical hiding of each trustee's share | use n4096 as the default, or a larger q |
 | Receipts | A voter who keeps the randomness can prove their vote | MACI-style key change; re-voting already exists |
+
+## 13. Ballot validity proof (December 2026)
+
+Code: `crates/pqballot-stark` (Rust, Plonky3 0.8), compiled to `packages/pqballot/wasm/pqballot-stark.wasm`, used
+through `castProvenBallot` and `verifyBallotProof` in `@universitas/pqballot`.
+
+### 13.1 Statement
+
+Public: the election's public key `(seed of A, B)`, the ciphertext `(c1, c2)`, the election id, the voter's address,
+and a commitment `h`. Secret: `r`, `e1`, `e2`, `m` and the commitment randomness `rho`. The proof shows that
+
+1. every `r_i` and `rho_i` is in {-1, 0, 1}, every error coefficient in [-31, 31] (the scheme samples [-21, 21]);
+2. every `m_l` is 0 or 1 and at most one is 1 (one candidate, or blank);
+3. `h = G u` for the vector `u = (r, e1, e2, m, rho)` and a fixed public random matrix `G` (32 rows);
+4. for two challenges `alpha_1, alpha_2` derived by hashing `h`, the ciphertext, the election and the voter:
+   `sum_j alpha^j c_j = sum_i r_i v_i(alpha) + sum_j alpha^j x_j`, with `v_i(alpha) = sum_j M_ij alpha^j`,
+   `M = [A | B]` and `x = [e1 | e2 + Delta m]`.
+
+Because `h` binds the witness (an Ajtai commitment is binding for short vectors under SIS) before the challenges
+exist, a ciphertext that is not the encryption of the committed `m` passes check 4 for at most `n + K` values of
+each alpha, out of 2^64; with two alphas the chance is below 2^-104. `rho` (2,048 ternary entries, about 3,000 bits
+of entropy against a 2,048-bit `h`) makes `h` statistically hiding by the leftover hash lemma.
+
+### 13.2 Why this shape
+
+The encryption is an n x n matrix product. Proving it entry by entry needs about n^2 = 16.7 million constraints for
+n = 4096, which is too slow on a phone. Check 4 replaces it with one random linear combination: the prover and the
+verifier each compute the `v_i(alpha)` (n^2 multiplications, outside the proof), and the proof only sums
+`r_i v_i(alpha)` over n rows. The trace has 2n + 2K + 2048 rows (16,384 for n = 4096) and 43 columns.
+
+For this to work the encryption has to live in the STARK field, so the proven schemes use the Goldilocks prime
+`q = 2^64 - 2^32 + 1` (`lwe-regev-v1:n4096-goldilocks`; it is also 1 mod 2^20, as the tally needs). n = 4096 with
+log q = 64 is well inside the HE Standard's 128-bit bound. The cost is less room for noise flooding than with
+log q = 100: about 15 bits of slack, which section 12.5 already flags.
+
+The proof system is a univariate STARK with Plonky3's hiding FRI and Merkle commitments, so it is zero-knowledge.
+FRI uses blowup 8, 40 queries and 16 bits of grinding (about 136 bits of conjectured soundness).
+
+### 13.3 Measurements (one core)
+
+| n | Prove (native) | Verify (native) | Prove (WebAssembly) | Verify (WebAssembly) | Proof | Ballot |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1024 | 1.2 s | 0.04 s | | | 148 KiB | 8 KiB |
+| 2048 | 1.3 s | 0.10 s | | | 145 KiB | 16 KiB |
+| 4096 | 2.9 s | 0.45 s | 4.9 s | 0.72 s | 154 KiB | 32 KiB |
+
+Verification is dominated by expanding A from its seed (about 134 MB of SHAKE128 output for n = 4096). A node that
+keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be measured.
+
+### 13.4 Where the proof is checked today
+
+- **Relayer:** the API refuses to relay a ballot of a proof-capable scheme without a valid proof, before paying for
+  it (tested: a missing proof and a proof made for another voter are both refused).
+- **Consensus (next):** a Besu precompile that calls the same Rust verifier through JNA, and an `IBallotVerifier`
+  contract that calls the precompile, attached to the scheme with `CryptoSchemeRegistry.setVerifier`. Until then a
+  voter who sends a transaction directly, not through the relayer, could skip the proof.
+- **Size:** a 154 KiB proof costs about 2.5 million gas of calldata. That is acceptable on Universitas, where the
+  relayer is gas-exempt, but it limits a block to about ten ballots at 30 million gas; raising the block gas limit
+  or keeping proofs out of calldata (checked by validators, stored elsewhere) is an open design choice.
+
+### 13.5 Still open
+
+- Private weights and eligibility (Merkle membership and nullifier inside the same proof), for the group hiding of
+  sections 5 and 6.
+- Proofs for the hybrid scheme: both shares, under two keys, summing to a one-hot vector.
+- Proof of correct partial decryption for trustees.
+- The SIS parameters of the commitment (32 rows over Goldilocks for vectors of length 16,384 with entries up to 31)
+  need the same lattice-estimator check as the encryption.
