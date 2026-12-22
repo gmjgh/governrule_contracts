@@ -360,7 +360,7 @@ export class UniversitasClient {
     const key = await this.read<Hex>(this.deployment.history, HistoryIndexAbi, fn, [arg]);
     const [total, pageResult] = await Promise.all([
       this.read<bigint>(this.deployment.history, HistoryIndexAbi, "count", [key]),
-      this.read<readonly [readonly bigint[], readonly { module: Address; kind: Hex; ref: Hex; extra: Hex; blockNumber: bigint; timestamp: bigint }[]]>(
+      this.read<readonly [readonly bigint[], readonly { module: Address; blockNumber: bigint; timestamp: number; kind: Hex; ref: Hex; extra: Hex }[]]>(
         this.deployment.history,
         HistoryIndexAbi,
         "page",

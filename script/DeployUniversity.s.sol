@@ -169,6 +169,10 @@ contract DeployUniversity is Script {
         history.grantRole(writer, address(mandates));
         history.grantRole(writer, address(identity));
         history.grantRole(writer, address(treasury));
+        // Individual votes are the busiest events: file them only under the voter, to keep each vote cheap.
+        history.setLean(keccak256("vote.cast"), true);
+        history.setLean(keccak256("election.voted"), true);
+        history.setLean(keccak256("election.committed"), true);
         voting.setHistoryIndex(address(history));
         elections.setHistoryIndex(address(history));
         records.setHistoryIndex(address(history));

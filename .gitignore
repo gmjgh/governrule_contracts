@@ -49,3 +49,4 @@ apps/web/dist/
 
 # Benchmark output
 apps/bench/bench-results/
+anchors/

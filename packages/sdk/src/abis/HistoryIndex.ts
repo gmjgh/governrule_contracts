@@ -146,6 +146,16 @@ export const HistoryIndexAbi = [
             "internalType": "address"
           },
           {
+            "name": "blockNumber",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "timestamp",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
             "name": "kind",
             "type": "bytes32",
             "internalType": "bytes32"
@@ -159,16 +169,6 @@ export const HistoryIndexAbi = [
             "name": "extra",
             "type": "bytes32",
             "internalType": "bytes32"
-          },
-          {
-            "name": "blockNumber",
-            "type": "uint64",
-            "internalType": "uint64"
-          },
-          {
-            "name": "timestamp",
-            "type": "uint64",
-            "internalType": "uint64"
           }
         ]
       }
@@ -283,6 +283,25 @@ export const HistoryIndexAbi = [
   },
   {
     "type": "function",
+    "name": "lean",
+    "inputs": [
+      {
+        "name": "kind",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "moduleKey",
     "inputs": [
       {
@@ -342,6 +361,16 @@ export const HistoryIndexAbi = [
             "internalType": "address"
           },
           {
+            "name": "blockNumber",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "timestamp",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
             "name": "kind",
             "type": "bytes32",
             "internalType": "bytes32"
@@ -355,16 +384,6 @@ export const HistoryIndexAbi = [
             "name": "extra",
             "type": "bytes32",
             "internalType": "bytes32"
-          },
-          {
-            "name": "blockNumber",
-            "type": "uint64",
-            "internalType": "uint64"
-          },
-          {
-            "name": "timestamp",
-            "type": "uint64",
-            "internalType": "uint64"
           }
         ]
       }
@@ -449,6 +468,24 @@ export const HistoryIndexAbi = [
         "name": "account",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setLean",
+    "inputs": [
+      {
+        "name": "kind",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "isLean",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "outputs": [],
@@ -556,6 +593,25 @@ export const HistoryIndexAbi = [
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "LeanKindSet",
+    "inputs": [
+      {
+        "name": "kind",
+        "type": "bytes32",
+        "indexed": true,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "lean",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
       }
     ],
     "anonymous": false

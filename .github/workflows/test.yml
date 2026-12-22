@@ -12,6 +12,8 @@ jobs:
           node-version: 22
       - uses: foundry-rs/foundry-toolchain@v1
       - run: npm ci
+      - name: Reference OpenTimestamps library for the anchoring test
+        run: python3 -m pip install --quiet opentimestamps
       - run: git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
       - run: forge build
       - run: forge test -vv

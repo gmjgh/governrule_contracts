@@ -120,6 +120,18 @@ contract HistoryAndTreasuryTest is Test {
         assertEq(capped.length, 2);
     }
 
+    function test_leanKindsSkipKindAndModuleLists() public {
+        vm.prank(admin);
+        history.setLean(keccak256("record.issued"), true);
+        vm.prank(clerk);
+        records.issue(MINUTES, SENATE, keccak256("lean"), "", 0, 0);
+        assertEq(history.count(history.accountKey(clerk)), 1);
+        assertEq(history.count(history.kindKey(keccak256("record.issued"))), 0);
+        assertEq(history.count(history.moduleKey(address(records))), 0);
+        vm.expectRevert();
+        history.setLean(keccak256("record.issued"), false);
+    }
+
     function test_onlyWritersAppend() public {
         bytes32[] memory keys = new bytes32[](0);
         vm.expectRevert();

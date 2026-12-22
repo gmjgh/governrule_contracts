@@ -8,12 +8,15 @@ Everything around the contracts lives in this repository as npm workspaces:
 | `apps/api` | REST API (OpenAPI at `/openapi.json`), gasless relayer, AI chat harness |
 | `apps/mcp` | MCP server for other AI assistants (stdio or streamable HTTP) |
 | `apps/web` | Web app in Ukrainian and English: organisation, proposals, elections, document verification, AI chat |
+| `apps/anchor` | Free hourly anchoring of block hashes in Bitcoin through OpenTimestamps |
+| `apps/bench` | Load test for the thesis measurements |
 | `scripts/devnet.sh` | Local chain with the university deployment and demo data |
 
 ## Principles
 
-- **No database.** Every answer comes from the chain at request time: view functions for state, event logs for proofs.
-  `deployments/<chainId>.json` only holds contract addresses.
+- **No database.** Every answer comes from the chain at request time: view functions for state, event logs for proofs,
+  and the on-chain `HistoryIndex` for history queries. `deployments/<chainId>.json` only holds contract addresses.
+  Whether a separate, rebuildable cache is allowed for heavy queries is still an open question for the thesis.
 - **People sign, the platform relays.** Voters sign EIP-712 ballots or ERC-2771 forward requests in their own
   wallet. The relayer simulates every request and only sends what the contracts accept. On Universitas the relayer
   is listed in `GasExemptionRegistry`, so nobody pays to vote.
@@ -21,6 +24,61 @@ Everything around the contracts lives in this repository as npm workspaces:
   tools return a signature request that the person has to approve in their wallet.
 - **Any LLM.** `LLM_PROVIDER` is `anthropic`, `openai`, `gemini` or `openai-compatible` (an internal model served by
   vLLM, Ollama or similar, via `LLM_BASE_URL`). `LLM_MODEL` and `LLM_API_KEY` are required for hosted providers.
+
+## History without a database
+
+`HistoryIndex` is a contract that every module writes to when something happens. Each entry (module, kind, id, one
+detail, block, time) is filed under several keys, and readers page through a key with plain view calls:
+
+- `GET /history/account/:address`: everything a person did (votes, records issued or signed, mandates, claims)
+- `GET /history/unit/:unitId`: everything in a unit
+- `GET /history/kind/:kind`: one kind of event, e.g. `record.issued`, `mandate.appointed`, `election.decided`
+
+Add `?offset=&limit=&order=oldest`. The same reads are the `get_history` tool in the chat and over MCP.
+The index is chain state, so every node gives the same answer and anyone can check it.
+
+Cost, measured on anvil with 1,000 relayed votes: a vote costs 138,174 gas without the index, 399,889 with every
+vote filed under four keys, and 295,730 after packing entries into 4 storage slots and filing votes only under the
+voter (`HistoryIndex.setLean` for `vote.cast`, `election.voted` and `election.committed`). On a gasless chain the
+cost is block space, not money: about 100 votes fit in a 30M-gas block.
+
+## uCredit and the treasury
+
+uCredit is the chain's native coin. The genesis file gives a fixed supply to `UCreditTreasury`; there are no block
+rewards, and fees go to the treasury through the QBFT block beneficiary. Most people never need uCredit, because the
+relayer is gas-exempt. The treasury hands it out in two ways:
+
+- **Monthly allowance:** a person verified by university SSO or Diia (email alone is not enough) claims 100 uCredit
+  every 30 days, at most 1,000,000 a month in total. Claims count per identity, so a second wallet for the same person
+  gets nothing. Claims go through the forwarder, so a newcomer with zero balance can claim
+  (`GET /typed-data/allowance-claim?account=`, then `POST /relay/forward`).
+- **Grants by vote:** a proposal with action `action.treasury-grant` calls `treasury.grant(to, amount, reasonHash)`,
+  for example for a team building an application on Universitas. Apps can also get sponsored gas through
+  `GasExemptionRegistry` instead of coins.
+
+The amounts above are devnet defaults; the real supply and allowance are still to be decided.
+
+## Public anchoring (free)
+
+`apps/anchor` writes a short statement for the latest block (chain id, number, hash, time), timestamps its SHA-256 with
+the public OpenTimestamps calendars, and saves `universitas-<chain>-<block>.txt` and its `.ots` proof. Stamping is
+free: the calendars aggregate many hashes into one Bitcoin transaction that they pay for. Each calendar gets its own
+salted hash, so none learns the block hash.
+
+```bash
+RPC_URL=http://localhost:8545 ANCHOR_DIR=./anchors npx tsx apps/anchor/src/cli.ts watch --every 3600
+```
+
+A fresh proof is pending. A few hours later, once Bitcoin has confirmed it, the official client completes and checks it:
+
+```bash
+pip install opentimestamps-client
+ots upgrade anchors/universitas-72028-123456.txt.ots
+ots verify anchors/universitas-72028-123456.txt.ots   # needs a Bitcoin node, or use https://opentimestamps.org
+```
+
+If someone later rewrote history before that block, the block hash would change and no longer match the proof.
+Keep the anchors directory somewhere public, such as a git repository, so others hold copies.
 
 ## Sign-in
 
@@ -84,5 +142,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- Commit-reveal and encrypted ballots in the web app; the post-quantum design is in the roadmap doc.
+- Encrypted ballots; the design is in docs/encrypted-ballot-spec.md and the post-quantum plan in the roadmap doc.
+- History, treasury and anchors in the web app (they are in the API, the chat and MCP).
 - Streaming chat replies and conversation history storage (history stays in the browser).

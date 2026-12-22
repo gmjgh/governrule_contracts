@@ -264,7 +264,7 @@ contract HierarchyVoting is
             keccak256("vote.cast"),
             bytes32(proposalId),
             bytes32(uint256(support)),
-            _keys2(_accountKey(voter), _unitKey(proposal.contextId))
+            _keys1(_accountKey(voter)) // per-proposal tallies are already in the proposal itself
         );
     }
 

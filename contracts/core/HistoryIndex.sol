@@ -13,17 +13,22 @@ contract HistoryIndex is GovernedUpgradeable {
     bytes32 public constant WRITER_ROLE = keccak256("HISTORY_WRITER_ROLE");
 
     struct Entry {
+        // module, blockNumber and timestamp share one storage slot, so an entry costs 4 slots
         address module; // contract that wrote it
+        uint64 blockNumber;
+        uint32 timestamp;
         bytes32 kind; // e.g. keccak256("record.issued"), keccak256("vote.cast")
         bytes32 ref; // id inside that module (record id, proposal id...), as bytes32
         bytes32 extra; // optional detail (unit, office, choice hash...)
-        uint64 blockNumber;
-        uint64 timestamp;
     }
 
     Entry[] private _entries;
     mapping(bytes32 key => uint256[]) private _byKey;
+    /// @notice Kinds filed only under the keys their writer gives, not also under their kind and module. Meant for
+    /// high-volume events such as individual votes, where each extra list costs storage on every write.
+    mapping(bytes32 kind => bool) public lean;
 
+    event LeanKindSet(bytes32 indexed kind, bool lean);
     event Indexed(uint256 indexed entryId, address indexed module, bytes32 indexed kind, bytes32 ref, bytes32[] keys);
 
     function initialize(address admin) external initializer {
@@ -57,13 +62,20 @@ contract HistoryIndex is GovernedUpgradeable {
         returns (uint256 entryId)
     {
         entryId = _entries.length;
-        _entries.push(Entry(msg.sender, kind, ref, extra, uint64(block.number), uint64(block.timestamp)));
+        _entries.push(Entry(msg.sender, uint64(block.number), uint32(block.timestamp), kind, ref, extra));
         for (uint256 i = 0; i < keys.length; ++i) {
             _byKey[keys[i]].push(entryId);
         }
-        _byKey[kindKey(kind)].push(entryId);
-        _byKey[moduleKey(msg.sender)].push(entryId);
+        if (!lean[kind]) {
+            _byKey[kindKey(kind)].push(entryId);
+            _byKey[moduleKey(msg.sender)].push(entryId);
+        }
         emit Indexed(entryId, msg.sender, kind, ref, keys);
+    }
+
+    function setLean(bytes32 kind, bool isLean) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        lean[kind] = isLean;
+        emit LeanKindSet(kind, isLean);
     }
 
     // ------------------------------------------------------------------ read

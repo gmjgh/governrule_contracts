@@ -188,10 +188,7 @@ contract MultiRoundElection is
         castWeight[electionId][e.round] += weight;
         emit Voted(electionId, e.round, voter, candidateIndex, weight);
         _logHistory(
-            keccak256("election.voted"),
-            bytes32(electionId),
-            bytes32(uint256(e.round)),
-            _keys2(_accountKey(voter), _unitKey(e.config.contextId))
+            keccak256("election.voted"), bytes32(electionId), bytes32(uint256(e.round)), _keys1(_accountKey(voter))
         );
     }
 
@@ -206,10 +203,7 @@ contract MultiRoundElection is
         _committedWeight[electionId][e.round][voter] = weight;
         emit Committed(electionId, e.round, voter, commitment, weight);
         _logHistory(
-            keccak256("election.committed"),
-            bytes32(electionId),
-            bytes32(uint256(e.round)),
-            _keys2(_accountKey(voter), _unitKey(e.config.contextId))
+            keccak256("election.committed"), bytes32(electionId), bytes32(uint256(e.round)), _keys1(_accountKey(voter))
         );
     }
 
