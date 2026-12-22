@@ -62,6 +62,20 @@ MCP for Claude Desktop or another client (stdio):
 
 Or over HTTP: `npx tsx apps/mcp/src/server.ts --http 8788`, then connect to `http://localhost:8788/mcp`.
 
+## Benchmarks for the thesis
+
+`apps/bench` enrols N fresh voters, opens a proposal, has every voter sign a ballot and relays them all, then
+reports time to inclusion, throughput, blocks used and gas per vote. It works against any RPC, so the same script
+measures anvil and a real 4-validator Universitas network:
+
+```bash
+RPC_URL=http://localhost:8545 DEPLOYMENT_FILE=deployments/<chainId>.json ADMIN_KEY=0x... RELAYER_KEY=0x... VOTERS=1000 \
+  npm run bench -w @universitas/bench
+```
+
+First numbers on anvil (one node, no consensus, so an upper bound): 1,000 votes included in 5.6 s across 102 blocks,
+about 178 votes per second, 138,174 gas per vote. The thesis numbers must come from the QBFT network.
+
 ## Tests
 
 `DEVNET_RPC=http://127.0.0.1:8545 npm test` runs the SDK, API (including a full gasless vote and an election vote

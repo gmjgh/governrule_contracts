@@ -46,3 +46,6 @@ temp/
 
 # Web build output
 apps/web/dist/
+
+# Benchmark output
+apps/bench/bench-results/

@@ -1,0 +1,20 @@
+{
+  "name": "@universitas/bench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Load test for the thesis: enrols N voters, opens a proposal, relays N signed ballots and measures throughput, latency and gas.",
+  "scripts": {
+    "bench": "tsx src/bench.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@universitas/sdk": "*",
+    "viem": "^2.58.15"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}
