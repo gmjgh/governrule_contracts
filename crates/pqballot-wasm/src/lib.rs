@@ -38,6 +38,18 @@ impl Params {
         let u128le = |i: usize| u128::from_le_bytes(b[i..i + 16].try_into().unwrap());
         Params { n: u32le(0) as usize, eta_s: u32le(4), eta_e: u32le(8), flood_bits: u32le(12), q: u128le(16), t: u128le(32) }
     }
+
+    /// The same 48-byte layout as `from_bytes`.
+    pub fn to_bytes(&self) -> [u8; 48] {
+        let mut b = [0u8; 48];
+        b[0..4].copy_from_slice(&(self.n as u32).to_le_bytes());
+        b[4..8].copy_from_slice(&self.eta_s.to_le_bytes());
+        b[8..12].copy_from_slice(&self.eta_e.to_le_bytes());
+        b[12..16].copy_from_slice(&self.flood_bits.to_le_bytes());
+        b[16..32].copy_from_slice(&self.q.to_le_bytes());
+        b[32..48].copy_from_slice(&self.t.to_le_bytes());
+        b
+    }
 }
 
 // ---------------------------------------------------------------- arithmetic and sampling

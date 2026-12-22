@@ -33,7 +33,7 @@ suite("post-quantum encrypted election on devnet", () => {
   const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
   const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
   const chain = { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } };
-  const pub = createPublicClient({ chain, transport: http(rpc) });
+  const pub = createPublicClient({ chain, transport: http(rpc ?? "http://127.0.0.1:8545") }); // not used when skipped
   const wallet = (key: Hex) => createWalletClient({ account: privateKeyToAccount(key), chain, transport: http(rpc) });
   const send = async (key: Hex, functionName: string, args: unknown[]) => {
     const hash = await wallet(key).writeContract({ address: deployment.encryptedElections as Hex, abi: EncryptedElectionAbi, functionName, args } as never);
@@ -106,6 +106,11 @@ suite("post-quantum encrypted election on devnet", () => {
         expect((await relayBallot(v.key, hex(castBallot(scheme, key, 2, v.choice)), "0x")).status).toBe(200);
       }
     }
+    if (proven) {
+      // the student skips the relayer and re-votes directly with an unproven ballot for the other candidate:
+      // the chain has no verifier here, so the tally must leave that ballot out
+      await send(VOTERS[3].key, "castBallot", [BigInt(id), hex(castBallot(scheme, key, 2, 1)), "0x"]);
+    }
     const during = await get(`/encrypted-elections/${id}`);
     expect(during.voterCount).toBe("4");
     expect(during.totals).toEqual([]); // nothing readable while voting
@@ -113,14 +118,19 @@ suite("post-quantum encrypted election on devnet", () => {
     // 4. voting closes; each trustee decrypts the public encrypted sum with its own share
     await rpcCall("evm_increaseTime", [86_400 + 10]);
     await rpcCall("evm_mine");
-    const sum = fromHex((await get(`/encrypted-elections/${id}/encrypted-sum`)).sum);
+    const sumInfo = await get(`/encrypted-elections/${id}/encrypted-sum`);
+    if (proven) {
+      expect(sumInfo.proofsChecked).toBe(true);
+      expect(sumInfo.excluded.map((x: any) => x.voter.toLowerCase())).toEqual([privateKeyToAccount(VOTERS[3].key).address.toLowerCase()]);
+    }
+    const sum = fromHex(sumInfo.sum);
     for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
       await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
     }
     const check = await get(`/encrypted-elections/${id}/verify`);
     expect(check.checksPassed).toBe(true);
     // academics 250,000 points each, staff 100,000, students 75,000
-    expect(check.totals).toEqual(["325000", "350000"]);
+    expect(check.totals).toEqual(proven ? ["250000", "350000"] : ["325000", "350000"]);
 
     // 5. every trustee submits the totals it computed; the result is final when all agree
     for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [BigInt(id), check.totals.map(BigInt)]);

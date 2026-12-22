@@ -31,6 +31,11 @@ export function supportsProofs(scheme: BallotScheme): scheme is LweScheme {
   return scheme instanceof LweScheme && scheme.params.q === GOLDILOCKS && scheme.params.etaS === 1 && scheme.params.etaE <= 31;
 }
 
+/** True once initStark() has loaded the proof module. */
+export function starkReady() {
+  return stark !== null;
+}
+
 function need() {
   if (!stark) throw new Error("call initStark() first");
   return stark;

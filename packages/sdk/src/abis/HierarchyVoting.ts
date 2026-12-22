@@ -121,6 +121,30 @@ export const HierarchyVotingAbi = [
   },
   {
     "type": "function",
+    "name": "approvedRules",
+    "inputs": [
+      {
+        "name": "structure",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "rules",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "cancel",
     "inputs": [
       {
@@ -678,6 +702,29 @@ export const HierarchyVotingAbi = [
   },
   {
     "type": "function",
+    "name": "setRulesApproved",
+    "inputs": [
+      {
+        "name": "structure",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "rules",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "approved",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "state",
     "inputs": [
       {
@@ -947,6 +994,31 @@ export const HierarchyVotingAbi = [
   },
   {
     "type": "event",
+    "name": "RulesApprovalSet",
+    "inputs": [
+      {
+        "name": "structure",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "rules",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "approved",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "Upgraded",
     "inputs": [
       {
@@ -1150,6 +1222,22 @@ export const HierarchyVotingAbi = [
     "type": "error",
     "name": "ReentrancyGuardReentrantCall",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "RulesNotApproved",
+    "inputs": [
+      {
+        "name": "structure",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "rules",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
   },
   {
     "type": "error",

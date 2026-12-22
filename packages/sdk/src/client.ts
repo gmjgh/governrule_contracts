@@ -25,7 +25,7 @@ import {
   CryptoSchemeRegistryAbi,
   EncryptedElectionAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -486,7 +486,7 @@ export class UniversitasClient {
     return { total: count, items: await Promise.all(ids.map((i) => this.encryptedElection(i))) };
   }
 
-  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished", electionId: bigint) {
+  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "BallotProof", electionId: bigint) {
     return (await this.publicClient.getContractEvents({
       address: this.deployment.encryptedElections,
       abi: EncryptedElectionAbi,
@@ -519,11 +519,60 @@ export class UniversitasClient {
     });
   }
 
-  /** The encrypted weighted sum, which anyone can compute from the chain. */
+  /**
+   * The encrypted weighted sum, which anyone can compute from the chain.
+   *
+   * When the election's scheme carries proofs but the election has no on-chain verifier (for example on a devnet
+   * without the ballot-proof precompile), only ballots whose proof checks out are counted: an unproven ballot could
+   * shift votes between candidates or, by cancelling the others, reveal one voter's choice. Checking needs the proof
+   * module (initStark); without it `proofsChecked` is false and the sum must not be used for decryption.
+   */
   async encryptedElectionSum(electionId: bigint) {
-    const [e, ballots] = await Promise.all([this.encryptedElection(electionId), this.countedEncryptedBallots(electionId)]);
-    const sum = pqEncryptedSum(e.scheme.name, ballots.map((b) => ({ ballot: pqFromHex(b.ballot), weight: b.points })));
-    return { scheme: e.scheme.name, sum: pqHex(sum), ballots: ballots.length, castPoints: e.castPoints };
+    const ee = this.deployment.encryptedElections;
+    const [e, ballots, verifier] = await Promise.all([
+      this.encryptedElection(electionId),
+      this.countedEncryptedBallots(electionId),
+      this.read<Address>(ee, EncryptedElectionAbi, "verifierOf", [electionId]),
+    ]);
+    const scheme = pqGetScheme(e.scheme.name);
+    const onChain = verifier !== "0x0000000000000000000000000000000000000000";
+    let counted = ballots;
+    const excluded: { voter: Address; reason: string }[] = [];
+    let proofsChecked: boolean | null = null; // null: the scheme has no proofs
+    if (onChain) {
+      proofsChecked = true; // every ballot was verified by the contract before it was accepted
+    } else if (pqSupportsProofs(scheme)) {
+      if (!pqStarkReady()) {
+        proofsChecked = false;
+      } else {
+        const [key, proofLogs] = await Promise.all([this.encryptedElectionPublicKey(electionId), this.encryptedLogs("BallotProof", electionId)]);
+        if (!key) throw new Error("the election's public key is not in the log");
+        const { keccak256 } = await import("viem");
+        const proofOf = new Map(proofLogs.map((l) => [`${(l.args.voter as string).toLowerCase()}:${l.args.ballotHash}`, l.args.proof as Hex]));
+        counted = [];
+        for (const b of ballots) {
+          const proof = proofOf.get(`${b.voter.toLowerCase()}:${keccak256(b.ballot)}`);
+          const why = proof ? pqVerifyBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(proof), electionId, b.voter) : "no proof";
+          if (why === null) counted.push(b);
+          else excluded.push({ voter: b.voter, reason: why });
+        }
+        proofsChecked = true;
+      }
+    }
+    const sum = pqEncryptedSum(e.scheme.name, counted.map((b) => ({ ballot: pqFromHex(b.ballot), weight: b.points })));
+    return { scheme: e.scheme.name, sum: pqHex(sum), ballots: counted.length, castPoints: e.castPoints, proofsChecked, excluded, onChainVerifier: onChain };
+  }
+
+  /** Calldata, in order, that stores the election's public key on chain for its verifier (organiser or trustee). */
+  storePublicKeyCalldatas(electionId: bigint, publicKey: Hex, chunkBytes = 24_000): Hex[] {
+    const bytes = pqFromHex(publicKey);
+    const out: Hex[] = [];
+    for (let i = 0; i * chunkBytes < bytes.length; i++) {
+      const chunk = pqHex(bytes.subarray(i * chunkBytes, (i + 1) * chunkBytes));
+      out.push(encodeFunctionData({ abi: EncryptedElectionAbi, functionName: "storePublicKeyChunk", args: [electionId, BigInt(i), chunk] }));
+    }
+    out.push(encodeFunctionData({ abi: EncryptedElectionAbi, functionName: "sealPublicKey", args: [electionId] }));
+    return out;
   }
 
   /** Recomputes the result from the public ballots and partial decryptions and compares it with what was recorded. */
@@ -531,6 +580,7 @@ export class UniversitasClient {
     const [e, s, partialLogs] = await Promise.all([this.encryptedElection(electionId), this.encryptedElectionSum(electionId), this.encryptedLogs("PartialDecryptionPublished", electionId)]);
     const partials = partialLogs.map((l) => pqFromHex(l.args.share as Hex));
     if (partials.length !== e.trustees.length) return { complete: false, partials: partials.length, trustees: e.trustees.length };
+    if (s.proofsChecked === false) throw new Error("load the proof module (initStark) to check the ballots' proofs before verifying the result");
     const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
     const recorded = e.totals.map((x) => BigInt(x));
     return {
@@ -543,6 +593,7 @@ export class UniversitasClient {
       problems: r.problems,
       recordedTotals: recorded,
       matchesRecorded: recorded.length === 0 ? null : recorded.every((x, i) => x === r.totals[i]),
+      excludedBallots: s.excluded,
     };
   }
 

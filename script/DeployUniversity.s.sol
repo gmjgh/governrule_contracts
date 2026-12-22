@@ -91,6 +91,7 @@ contract DeployUniversity is Script {
                 ))
         );
         rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
+        voting.setRulesApproved(address(org), address(rules), true);
     }
 
     function _deployModules(address admin) internal {

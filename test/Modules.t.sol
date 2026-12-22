@@ -40,6 +40,8 @@ contract ModulesTest is UniversityFixture {
             payable(_proxy(address(new HierarchyVoting(address(0))), abi.encodeCall(HierarchyVoting.initialize, (admin))))
         );
         rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
+        vm.prank(admin);
+        voting.setRulesApproved(address(org), address(rules), true);
     }
 
     // ------------------------------------------------------------------ module registry

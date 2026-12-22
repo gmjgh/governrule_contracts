@@ -5,11 +5,23 @@ import {UniversityFixture} from "./Base.t.sol";
 import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
 import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol";
 import {IBallotVerifier} from "../contracts/crypto/IBallotVerifier.sol";
+import {StarkBallotVerifier} from "../contracts/crypto/StarkBallotVerifier.sol";
 import {IHierarchyTokenStructureSnapshots} from "../contracts/interfaces/IHierarchyTokenStructureSnapshots.sol";
 
-contract RejectAllVerifier is IBallotVerifier {
-    function verifyBallot(uint256, address, bytes32, bytes calldata proof) external pure returns (bool) {
-        return proof.length == 1 && proof[0] == 0x01; // accepts only the magic test proof
+/// Stands in for the Besu ballot-proof precompile: a "proof" is valid when it is the hash of exactly what the
+/// precompile is given, so the test checks that the contract passes the right key, ciphertext, voter and election.
+contract MockBallotPrecompile {
+    fallback(bytes calldata input) external returns (bytes memory) {
+        uint64 election = uint64(bytes8(input[48:56]));
+        address voter = address(bytes20(input[56:76]));
+        uint256 pkLen = uint32(bytes4(input[76:80]));
+        bytes calldata pk = input[80:80 + pkLen];
+        uint256 off = 80 + pkLen;
+        uint256 ctLen = uint32(bytes4(input[off:off + 4]));
+        bytes calldata ct = input[off + 4:off + 4 + ctLen];
+        bytes calldata proof = input[off + 4 + ctLen:];
+        bool ok = keccak256(proof) == keccak256(abi.encodePacked(keccak256(abi.encodePacked(input[0:48], election, voter, pk, ct))));
+        return abi.encode(ok ? uint256(1) : uint256(0));
     }
 }
 
@@ -224,17 +236,121 @@ contract EncryptedElectionTest is UniversityFixture {
         assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Canceled));
     }
 
-    function test_schemeVerifierChecksProofs() public {
-        RejectAllVerifier v = new RejectAllVerifier();
+    bytes internal constant PARAMS = hex"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
+
+    function _proofFor(bytes memory pk, bytes memory ct, address voter, uint256 id) internal pure returns (bytes memory) {
+        return abi.encodePacked(keccak256(abi.encodePacked(PARAMS, uint64(id), voter, pk, ct)));
+    }
+
+    /// A key large enough to need several chunks, and an election whose scheme has the STARK verifier.
+    function _provenElection() internal returns (uint256 id, bytes memory key) {
+        vm.etch(address(0xBA11), address(new MockBallotPrecompile()).code);
+        StarkBallotVerifier v = new StarkBallotVerifier(PARAMS, address(0));
         vm.prank(admin);
         registry.setVerifier(schemeId, address(v));
-        uint256 id = _create(schemeId);
+        key = new bytes(60_000);
+        for (uint256 i = 0; i < key.length; ++i) key[i] = bytes1(uint8(i * 7));
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256(key),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1_000_000
+        });
+        vm.prank(admin);
+        id = elections.createElection(c, cands, trustees, "Proven", "ipfs://k");
+    }
+
+    function _storeKey(uint256 id, bytes memory key) internal {
+        uint256 chunk = 24_000;
+        for (uint256 i = 0; i * chunk < key.length; ++i) {
+            uint256 end = (i + 1) * chunk < key.length ? (i + 1) * chunk : key.length;
+            bytes memory part = new bytes(end - i * chunk);
+            for (uint256 j = 0; j < part.length; ++j) part[j] = key[i * chunk + j];
+            vm.prank(t1);
+            elections.storePublicKeyChunk(id, i, part);
+        }
+        elections.sealPublicKey(id);
+    }
+
+    function test_schemeVerifierChecksProofsOnChain() public {
+        (uint256 id, bytes memory key) = _provenElection();
+        bytes memory ct = "ciphertext";
+        // no ballot before the key is on chain
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.PublicKeyNotStored.selector);
+        elections.castBallot(id, _envelope(SCHEME, ct), _proofFor(key, ct, a1, id));
+        _storeKey(id, key);
+        assertEq(keccak256(elections.publicKeyOf(id)), keccak256(key));
+
         vm.prank(a1);
         vm.expectRevert(EncryptedElection.InvalidProof.selector);
-        elections.castBallot(id, _envelope(SCHEME, "x"), hex"00");
+        elections.castBallot(id, _envelope(SCHEME, ct), hex"00");
+        // a proof made for another voter does not count for a1
         vm.prank(a1);
-        elections.castBallot(id, _envelope(SCHEME, "x"), hex"01");
+        vm.expectRevert(EncryptedElection.InvalidProof.selector);
+        elections.castBallot(id, _envelope(SCHEME, ct), _proofFor(key, ct, a2, id));
+        vm.prank(a1);
+        elections.castBallot(id, _envelope(SCHEME, ct), _proofFor(key, ct, a1, id));
         assertEq(elections.voterCount(id), 1);
+    }
+
+    function test_publicKeyChunksAreCheckedAndOnlyTrusteesUpload() public {
+        (uint256 id, bytes memory key) = _provenElection();
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.NotOrganiserOrTrustee.selector);
+        elections.storePublicKeyChunk(id, 0, "junk");
+        vm.prank(t1);
+        elections.storePublicKeyChunk(id, 0, "wrong key");
+        vm.expectRevert(EncryptedElection.WrongPublicKey.selector);
+        elections.sealPublicKey(id);
+        _storeKey(id, key); // index 0 restarts the upload
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.PublicKeyAlreadyStored.selector);
+        elections.storePublicKeyChunk(id, 0, "late");
+    }
+
+    function test_replacingAVerifierDoesNotChangeARunningElection() public {
+        (uint256 id, bytes memory key) = _provenElection();
+        _storeKey(id, key);
+        vm.prank(admin);
+        registry.setVerifier(schemeId, address(0));
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.InvalidProof.selector);
+        elections.castBallot(id, _envelope(SCHEME, "ct"), "");
+    }
+
+    function test_withoutVerifierTheProofGoesToTheLog() public {
+        uint256 id = _create(schemeId);
+        bytes32 h = keccak256(_envelope(SCHEME, "ct"));
+        vm.expectEmit(address(elections));
+        emit EncryptedElection.BallotProof(id, a1, h, hex"beef");
+        vm.prank(a1);
+        elections.castBallot(id, _envelope(SCHEME, "ct"), hex"beef");
+    }
+
+    function test_noCancelAfterVotingUnlessTheSchemeIsBroken() public {
+        uint256 id = _create(schemeId);
+        _vote(id, a1, "ct");
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.CancelTooLate.selector);
+        elections.cancel(id, bytes32(0));
+        vm.prank(admin);
+        registry.setStatus(schemeId, CryptoSchemeRegistry.Status.Broken, keccak256("attack"));
+        vm.prank(admin);
+        elections.cancel(id, bytes32(0));
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Canceled));
+    }
+
+    function test_ballotCiphertextParser() public view {
+        assertEq(elections.ballotCiphertext(_envelope(SCHEME, "abc")), bytes("abc"));
+        assertEq(elections.ballotCiphertext(abi.encodePacked(_envelope(SCHEME, "abc"), hex"00")).length, 0);
+        assertEq(elections.ballotCiphertext(hex"0000").length, 0);
     }
 
     function test_onlyGovernanceManagesSchemes() public {

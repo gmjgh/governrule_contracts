@@ -40,7 +40,8 @@ use sha3::digest::{ExtendableOutput, Update, XofReader};
 use sha3::{Digest, Keccak256, Shake128};
 
 pub type Val = Goldilocks;
-type Challenge = BinomialExtensionField<Val, 2>;
+/// Degree-5 extension (320 bits): with the quadratic one the field size capped soundness at about 107 bits.
+type Challenge = BinomialExtensionField<Val, 5>;
 type ByteHash = Keccak256Hash;
 type U64Hash = PaddingFreeSponge<KeccakF, 25, 17, 4>;
 type FieldHash = SerializingHasher<U64Hash>;
@@ -53,21 +54,29 @@ type Pcs = HidingFriPcs<Val, Dft, ValMmcs, ChallengeMmcs, StdRng>;
 pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 
 pub const GOLDILOCKS: u128 = 0xFFFF_FFFF_0000_0001;
-/// Rows of the commitment matrix G: h has COMMIT_ROWS * 64 bits.
-pub const COMMIT_ROWS: usize = 32;
-/// Length of the commitment randomness rho (ternary). Its entropy, about 1.5 bits per entry, must exceed the size
-/// of h plus a security margin for h to hide u (leftover hash lemma): 2048 * 1.5 = 3072 > 32 * 64 + 2 * 128.
-pub const RHO_LEN: usize = 2048;
+/// Rows of the commitment matrix G: h has COMMIT_ROWS * 64 bits. Binding rests on SIS/ISIS with COMMIT_ROWS (plus
+/// two alpha) equations over Goldilocks and witness entries up to 31. 32 rows gave only about 2^90 (core-SVP
+/// estimate); 64 rows push the lattice dimension needed for an attack well past 128 bits (spec, section 13.2).
+pub const COMMIT_ROWS: usize = 64;
+/// Length of the commitment randomness rho (ternary, CBD(1)). For the leftover hash lemma what counts is its
+/// collision entropy, -log2(1/16 + 1/4 + 1/16) = 1.415 bits per entry: 4096 * 1.415 = 5796 > 64 * 64 + 2 * 128 = 4352.
+pub const RHO_LEN: usize = 4096;
 const MAX_MAG_BITS: usize = 6;
 
-/// FRI blowup 2^LOG_BLOWUP with NUM_QUERIES queries and 16 bits of grinding: about
-/// LOG_BLOWUP * NUM_QUERIES + 16 = 136 bits of conjectured soundness, in the usual FRI accounting.
+/// FRI blowup, queries and query grinding. Plonky3's own calculator (test `security::security_report`) gives
+/// 128 bits conjectured (capped by Keccak's collision resistance) and 103 bits proven (list decoding) for n = 4096.
 pub const LOG_BLOWUP: usize = 3;
-pub const NUM_QUERIES: usize = 40;
+pub const NUM_QUERIES: usize = 56;
+pub const QUERY_POW_BITS: usize = 20;
+/// Random codewords the hiding PCS mixes in: at least the extension degree.
+pub const NUM_RANDOM_CODEWORDS: usize = 5;
 
-pub fn config(seed: u64) -> Config {
+/// Prover configuration. The two seeds drive the hiding salts of the Merkle trees and the random codewords of the
+/// hiding PCS: they must be 256-bit secrets, because anyone who guesses them can strip the masks off the opened values
+/// and read the trace, and with it the vote. The verifier never uses them.
+pub fn config(mmcs_seed: [u8; 32], pcs_seed: [u8; 32]) -> Config {
     let u64_hash = U64Hash::new(KeccakF {});
-    let mmcs = ValMmcs::new(FieldHash::new(u64_hash), Compress::new(u64_hash), 0, StdRng::seed_from_u64(seed));
+    let mmcs = ValMmcs::new(FieldHash::new(u64_hash), Compress::new(u64_hash), 0, StdRng::from_seed(mmcs_seed));
     let challenge_mmcs = ChallengeMmcs::new(mmcs.clone());
     let fri = FriParameters {
         log_blowup: LOG_BLOWUP,
@@ -76,10 +85,10 @@ pub fn config(seed: u64) -> Config {
         num_queries: NUM_QUERIES,
         batch_proof_of_work_bits: 10,
         commit_proof_of_work_bits: 0,
-        query_proof_of_work_bits: 16,
+        query_proof_of_work_bits: QUERY_POW_BITS,
         mmcs: challenge_mmcs,
     };
-    let pcs = Pcs::new(Dft::default(), mmcs, fri, 4, StdRng::seed_from_u64(seed.wrapping_add(1)));
+    let pcs = Pcs::new(Dft::default(), mmcs, fri, NUM_RANDOM_CODEWORDS, StdRng::from_seed(pcs_seed));
     Config::new(pcs, Challenger::from_hasher(b"universitas-ballot-stark-v1".to_vec(), ByteHash {}))
 }
 
@@ -251,11 +260,14 @@ fn voter_limbs(voter: &[u8; 20]) -> [Val; 3] {
 }
 
 /// The two challenges, bound to the commitment, the ciphertext, the election and the voter.
-fn alphas(h: &[Val], ciphertext: &[u8], election: u64, voter: &[u8; 20]) -> [Val; 2] {
+fn alphas(p: &Params, pk_bytes: &[u8], h: &[Val], ciphertext: &[u8], election: u64, voter: &[u8; 20]) -> [Val; 2] {
+    let pk_hash = Keccak256::digest(pk_bytes);
     [1u8, 2].map(|a| {
         let mut k = Keccak256::new();
-        Digest::update(&mut k, b"universitas-ballot-alpha-v1");
+        Digest::update(&mut k, b"universitas-ballot-alpha-v2");
         Digest::update(&mut k, [a]);
+        Digest::update(&mut k, p.to_bytes());
+        Digest::update(&mut k, pk_hash);
         Digest::update(&mut k, election.to_le_bytes());
         Digest::update(&mut k, voter);
         for x in h {
@@ -423,7 +435,7 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
     // commitment h = G u, then the challenges
     let g = commitment_matrix(lay.height);
     let h: Vec<Val> = g.iter().map(|gk| gk.iter().zip(&u).fold(Val::ZERO, |acc, (&x, &ui)| acc + x * to_field(ui))).collect();
-    let a = alphas(&h, &ciphertext, election, voter);
+    let a = alphas(p, pk_bytes, &h, &ciphertext, election, voter);
     let (air, sums) = build_air(p, &pk, &lay, a, &c1, &c2);
 
     // the trace
@@ -455,7 +467,11 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
     debug_assert_eq!(t[1], sums[0]);
     let trace = RowMajorMatrix::new(values, WIDTH);
     let pv = public_values(&sums, &h, voter, election);
-    let cfg = config(rng.next_u64());
+    let mut mmcs_seed = [0u8; 32];
+    let mut pcs_seed = [0u8; 32];
+    rng.fill_bytes(&mut mmcs_seed);
+    rng.fill_bytes(&mut pcs_seed);
+    let cfg = config(mmcs_seed, pcs_seed);
     let proof = prove(&cfg, &air, trace, &pv).map_err(|e| format!("proving failed: {e:?}"))?;
     let env = Envelope { version: 1, commitment: h.iter().map(|x| x.as_canonical_u64()).collect(), proof };
     let bytes = postcard::to_allocvec(&env).map_err(|e| e.to_string())?;
@@ -472,7 +488,16 @@ fn public_values(sums: &[Val; 2], h: &[Val], voter: &[u8; 20], election: u64) ->
 
 /// Checks a ballot's proof against the election's public key, the election id and the voter.
 pub fn verify_ballot(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8], election: u64, voter: &[u8; 20]) -> Result<(), String> {
+    // A malformed key, ciphertext or proof must give an error, never a crash: the chain's precompile calls this.
+    std::panic::catch_unwind(|| verify_ballot_inner(p, pk_bytes, ciphertext, proof, election, voter))
+        .unwrap_or_else(|_| Err("malformed key, ciphertext or proof".into()))
+}
+
+fn verify_ballot_inner(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8], election: u64, voter: &[u8; 20]) -> Result<(), String> {
     check_params(p)?;
+    if pk_bytes.len() > 64 << 20 || ciphertext.len() > 16 << 20 || proof.len() > 16 << 20 {
+        return Err("input too large".into());
+    }
     let env: Envelope = postcard::from_bytes(proof).map_err(|e| format!("bad proof encoding: {e}"))?;
     if env.version != 1 || env.commitment.len() != COMMIT_ROWS || env.commitment.iter().any(|&x| x as u128 >= GOLDILOCKS) {
         return Err("bad proof header".into());
@@ -484,10 +509,16 @@ pub fn verify_ballot(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8
     }
     let lay = Layout::new(p.n, pk.slots);
     let h: Vec<Val> = env.commitment.iter().map(|&x| Val::new(x)).collect();
-    let a = alphas(&h, ciphertext, election, voter);
+    let a = alphas(p, pk_bytes, &h, ciphertext, election, voter);
+    // The trace height is fixed by the parameters. Plonky3 takes it from the proof and only checks that the periodic
+    // columns divide it, so a taller trace would repeat them and let a prover add up several copies of the witness,
+    // multiplying every bound. With zero knowledge the committed domain is one bit larger than the trace.
+    if env.proof.degree_bits != lay.height.trailing_zeros() as usize + 1 {
+        return Err("proof has the wrong trace height".into());
+    }
     let (air, sums) = build_air(p, &pk, &lay, a, &c1, &c2);
     let pv = public_values(&sums, &h, voter, election);
-    verify(&config(0), &air, &env.proof, &pv).map_err(|e| format!("invalid proof: {e:?}"))
+    verify(&config([0; 32], [0; 32]), &air, &env.proof, &pv).map_err(|e| format!("invalid proof: {e:?}"))
 }
 
 #[cfg(test)]
@@ -535,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "a debug build refuses to prove broken constraints; run with --release")]
     fn invalid_plaintexts_do_not_verify() {
         let p = params(64);
         let pk = key(&p, 3);
@@ -547,9 +579,7 @@ mod tests {
                 checked += 1;
             }
         }
-        if !cfg!(debug_assertions) {
-            assert_eq!(checked, 3, "every invalid plaintext must reach the verifier in release builds");
-        }
+        assert_eq!(checked, 3, "every invalid plaintext must reach the verifier");
     }
 
     #[test]
@@ -647,4 +677,139 @@ pub unsafe extern "C" fn stark_verify(params: *const u8, pk: *const u8, pk_len: 
     let p = Params::from_bytes(slice(params, 48));
     let voter: [u8; 20] = slice(voter, 20).try_into().unwrap();
     result(verify_ballot(&p, slice(pk, pk_len), slice(ct, ct_len), slice(proof, proof_len), election, &voter).map(|_| Vec::new()))
+}
+
+/// Proofs made by a prover that does not follow `prove_ballot`.
+#[cfg(test)]
+mod adversarial {
+    use super::*;
+    use pqballot_wasm::{keygen_random_len, keygen_share};
+
+    /// Malicious prover: trace of height COPIES*H; the verifier's periodic columns (length H) repeat,
+    /// so the effective witness is the sum of the copies: r in [-COPIES, COPIES], e in [-31*COPIES, 31*COPIES].
+    #[test]
+    fn stretched_trace_is_rejected() {
+        const COPIES: usize = 4;
+        let p = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s: 1, eta_e: 21, flood_bits: 40 };
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut seed = [0u8; 32];
+        rng.fill_bytes(&mut seed);
+        let mut rr = vec![0u8; keygen_random_len(&p, 2)];
+        rng.fill_bytes(&mut rr);
+        let pk_bytes = keygen_share(&p, &seed, 2, &rr).1;
+        let pk = decode_public_key(&pk_bytes, &p);
+        let (n, l) = (p.n, pk.slots);
+        let lay = Layout::new(n, l);
+        let hgt = lay.height;
+        // each copy: r_c = +1 everywhere, e_c = +31 everywhere, m only in copy 0 = (0,1)
+        let mut u = vec![0i32; COPIES * hgt];
+        let mut r = vec![0i64; n];
+        let mut e1 = vec![0i64; n];
+        let mut e2 = vec![0i64; l];
+        for c in 0..COPIES {
+            let off = c * hgt;
+            for i in 0..n { u[off + i] = 1; r[i] += 1; }
+            for j in 0..n { u[off + lay.e1() + j] = 31; e1[j] += 31; }
+            for s in 0..l { u[off + lay.e2() + s] = 31; e2[s] += 31; }
+        }
+        u[lay.m() + 1] = 1;
+        let q = p.q;
+        let fs = |v: i64| if v >= 0 { (v as u128) % q } else { q - ((-v) as u128 % q) };
+        let mut c1: Vec<u128> = e1.iter().map(|&x| fs(x)).collect();
+        let mut c2: Vec<u128> = (0..l).map(|s| (fs(e2[s]) + p.delta() * if s == 1 { 1 } else { 0 }) % q).collect();
+        let mut row = Vec::new();
+        for i in 0..n {
+            expand_row(&pk.seed, i as u32, &p, &mut row);
+            for j in 0..n { c1[j] = (c1[j] + fs(r[i]) * row[j] % q) % q; }
+            for s in 0..l { c2[s] = (c2[s] + fs(r[i]) * pk.b[i * l + s] % q) % q; }
+        }
+        let ciphertext = encode_ciphertext(&c1, &c2, &p);
+        let g = commitment_matrix(hgt);
+        let h: Vec<Val> = g.iter().map(|gk| (0..COPIES * hgt).fold(Val::ZERO, |acc, i| acc + gk[i % hgt] * to_field(u[i]))).collect();
+        let a = alphas(&p, &pk_bytes, &h, &ciphertext, 7, &[0xab; 20]);
+        let (air, sums) = build_air(&p, &pk, &lay, a, &c1, &c2);
+        let big = COPIES * hgt;
+        let mut values = Val::zero_vec(big * WIDTH);
+        let mut t = vec![Val::ZERO; 3 + COMMIT_ROWS];
+        for i in 0..big {
+            let pi = i % hgt;
+            let rowv = &mut values[i * WIDTH..(i + 1) * WIDTH];
+            let ui = u[i];
+            rowv[C_U] = to_field(ui);
+            rowv[C_SIGN] = if ui < 0 { Val::ONE } else { Val::ZERO };
+            let mag = ui.unsigned_abs();
+            for k in 0..MAX_MAG_BITS { rowv[C_BITS + k] = Val::new(((mag >> k) & 1) as u64); }
+            rowv[C_MSUM] = t[0]; rowv[C_S1] = t[1]; rowv[C_S2] = t[2];
+            for k in 0..COMMIT_ROWS { rowv[C_H + k] = t[3 + k]; }
+            let uf = to_field(ui);
+            t[0] += uf * air.periodic[P_IS_M][pi];
+            t[1] += uf * air.periodic[P_W1][pi];
+            t[2] += uf * air.periodic[P_W2][pi];
+            for k in 0..COMMIT_ROWS { t[3 + k] += uf * air.periodic[P_G + k][pi]; }
+        }
+        assert_eq!(t[1], sums[0]);
+        assert_eq!(t[2], sums[1]);
+        let trace = RowMajorMatrix::new(values, WIDTH);
+        let pv = public_values(&sums, &h, &[0xab; 20], 7);
+        let proof = prove(&config([1; 32], [2; 32]), &air, trace, &pv).unwrap();
+        let env = Envelope { version: 1, commitment: h.iter().map(|x| x.as_canonical_u64()).collect(), proof };
+        let bytes = postcard::to_allocvec(&env).unwrap();
+        // r = 4 everywhere and every error = 124 would pass the constraints of a 4x taller trace: the verifier must refuse it
+        let err = verify_ballot(&p, &pk_bytes, &ciphertext, &bytes, 7, &[0xab; 20]).unwrap_err();
+        assert!(err.contains("trace height"), "{err}");
+    }
+
+    #[test]
+    fn malformed_inputs_give_errors_not_crashes() {
+        let p = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s: 1, eta_e: 21, flood_bits: 40 };
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut seed = [0u8; 32];
+        rng.fill_bytes(&mut seed);
+        let mut rr = vec![0u8; keygen_random_len(&p, 2)];
+        rng.fill_bytes(&mut rr);
+        let pk = keygen_share(&p, &seed, 2, &rr).1;
+        let (ct, proof) = prove_ballot(&p, &pk, Some(0), 1, &[1; 20], [9; 32]).unwrap();
+        assert!(verify_ballot(&p, &pk[..pk.len() / 2], &ct, &proof, 1, &[1; 20]).is_err());
+        assert!(verify_ballot(&p, &pk, &ct[..10], &proof, 1, &[1; 20]).is_err());
+        assert!(verify_ballot(&p, &pk, &ct, &proof[..proof.len() / 2], 1, &[1; 20]).is_err());
+        assert!(verify_ballot(&p, &pk, &ct, &[], 1, &[1; 20]).is_err());
+    }
+}
+
+/// Soundness as Plonky3's own calculator computes it for this AIR and these FRI parameters.
+#[cfg(test)]
+mod security {
+    use super::*;
+    use p3_air::symbolic::AirLayout;
+    use p3_field::coset::TwoAdicMultiplicativeCoset;
+    use p3_security::fri::FriRegime;
+    use p3_uni_stark::{ConjecturedSecurity, OpeningShape, ProvenSecurity, StarkSecurityParams};
+
+    pub fn report(n: usize, slots: usize) -> (usize, usize, usize) {
+        report_with(n, slots, LOG_BLOWUP, NUM_QUERIES, QUERY_POW_BITS)
+    }
+
+    pub fn report_with(n: usize, slots: usize, log_blowup: usize, num_queries: usize, query_pow: usize) -> (usize, usize, usize) {
+        let lay = Layout::new(n, slots);
+        let air = BallotAir { periodic: (0..(6 + COMMIT_ROWS)).map(|_| vec![Val::ONE; lay.height]).collect() };
+        let fri = FriRegime { log_blowup, num_queries, log_final_poly_len: 0, max_log_arity: 3, commit_pow_bits: 0, query_pow_bits: query_pow };
+        let layout = AirLayout { main_width: WIDTH, num_public_values: NUM_PV, num_periodic_columns: 6 + COMMIT_ROWS, ..Default::default() };
+        let dom = TwoAdicMultiplicativeCoset::new(Val::ONE, lay.height.trailing_zeros() as usize).unwrap();
+        let params = StarkSecurityParams::from_air::<Val, Challenge, _>(fri, &air, layout, dom, 64 * 5, 128, 2, OpeningShape::hiding(NUM_RANDOM_CODEWORDS), p3_security::grinding::GrindingSites { batch_combination: 10, ..p3_security::grinding::GrindingSites::NONE });
+        let db = lay.height.trailing_zeros() as usize + 1;
+        let c = ConjecturedSecurity::compute_from_params(&params, db);
+        let pr = ProvenSecurity::compute_from_proof(db, &params);
+        (c.security_bits as usize, pr.unique_decoding_bits as usize, pr.list_decoding_bits as usize)
+    }
+
+    #[test]
+    fn security_report() {
+        for (n, slots) in [(4096usize, 8usize), (4096, 64), (2048, 8)] {
+            let (c, udr, ldr) = report(n, slots);
+            println!("n={n} slots={slots} height={} conjectured={c} proven-udr={udr} proven-ldr={ldr}", Layout::new(n, slots).height);
+        }
+        let (c, _, ldr) = report(4096, 8);
+        assert!(c >= 128, "conjectured soundness {c}");
+        assert!(ldr >= 100, "proven soundness {ldr}");
+    }
 }

@@ -35,6 +35,7 @@ contract HierarchyVotingTest is UniversityFixture {
         budget = new Budget();
 
         vm.startPrank(admin);
+        voting.setRulesApproved(address(org), address(rules), true);
         org.setMember(COUNCIL, a1, ACADEMIC);
         org.setMember(COUNCIL, a2, ACADEMIC);
         org.setMember(COUNCIL, voter, STUDENT);

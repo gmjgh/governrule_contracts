@@ -78,6 +78,25 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "ballotCiphertext",
+    "inputs": [
+      {
+        "name": "ballot",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "ct",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
     "name": "ballotHashOf",
     "inputs": [
       {
@@ -622,6 +641,44 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "publicKeyOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "key",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "publicKeyStored",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "publishPartialDecryption",
     "inputs": [
       {
@@ -707,12 +764,48 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "sealPublicKey",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "setHistoryIndex",
     "inputs": [
       {
         "name": "index",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "storePublicKeyChunk",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "index",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "chunk",
+        "type": "bytes",
+        "internalType": "bytes"
       }
     ],
     "outputs": [],
@@ -850,6 +943,25 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "verifierOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "voterCount",
     "inputs": [
       {
@@ -936,6 +1048,37 @@ export const EncryptedElectionAbi = [
       },
       {
         "name": "ballot",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "BallotProof",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "voter",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "ballotHash",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "proof",
         "type": "bytes",
         "indexed": false,
         "internalType": "bytes"
@@ -1170,6 +1313,25 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "event",
+    "name": "PublicKeyStored",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "chunks",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "ResultSubmitted",
     "inputs": [
       {
@@ -1320,6 +1482,16 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "error",
+    "name": "CancelTooLate",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ChunkTooLarge",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "ERC1967InvalidImplementation",
     "inputs": [
       {
@@ -1376,7 +1548,22 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "error",
+    "name": "NotOrganiserOrTrustee",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NotTrustee",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "PublicKeyAlreadyStored",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "PublicKeyNotStored",
     "inputs": []
   },
   {
@@ -1416,6 +1603,11 @@ export const EncryptedElectionAbi = [
         "internalType": "bytes32"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "WriteFailed",
+    "inputs": []
   },
   {
     "type": "error",

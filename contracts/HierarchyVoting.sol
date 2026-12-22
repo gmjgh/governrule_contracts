@@ -91,6 +91,10 @@ contract HierarchyVoting is
     mapping(uint256 proposalId => Proposal) public proposals;
     mapping(uint256 proposalId => ProposalCall[]) private _proposalCalls;
     mapping(uint256 proposalId => mapping(address voter => bool)) public hasVoted;
+    /// Pairs of (structure, rules) that a proposal may use. The rules contract decides quorum, threshold, voting
+    /// period and who may vote, so a proposal may only use a pair that governance approved. Without this list anyone
+    /// could bring a rules contract with quorum 0 and pass anything the engine is allowed to call.
+    mapping(address structure => mapping(address rules => bool)) public approvedRules;
 
     event ProposalCreated(
         uint256 indexed proposalId,
@@ -107,8 +111,10 @@ contract HierarchyVoting is
     event VoteCast(uint256 indexed proposalId, address indexed voter, uint8 support, uint256 weight, string reason);
     event ProposalExecuted(uint256 indexed proposalId);
     event ProposalCanceled(uint256 indexed proposalId);
+    event RulesApprovalSet(address indexed structure, address indexed rules, bool approved);
 
     error InvalidProposal();
+    error RulesNotApproved(address structure, address rules);
     error InvalidVote();
     error ProposalNotActive();
     error ProposalNotExecutable();
@@ -140,6 +146,16 @@ contract HierarchyVoting is
         _setHistoryIndex(index);
     }
 
+    /// Approves or withdraws a (structure, rules) pair. The admin sets the first pairs at deployment; once the admin
+    /// role is given up, only a passed proposal (this contract calling itself) can change the list.
+    function setRulesApproved(address structure, address rules, bool approved) external {
+        if (_msgSender() != address(this) && !hasRole(DEFAULT_ADMIN_ROLE, _msgSender())) {
+            revert AccessControlUnauthorizedAccount(_msgSender(), DEFAULT_ADMIN_ROLE);
+        }
+        approvedRules[structure][rules] = approved;
+        emit RulesApprovalSet(structure, rules, approved);
+    }
+
     function proposalCount() external view returns (uint256) {
         return _nextProposalId - 1;
     }
@@ -151,6 +167,9 @@ contract HierarchyVoting is
                 || input.targets.length != input.calldatas.length
         ) {
             revert InvalidProposal();
+        }
+        if (!approvedRules[input.structure][address(input.rules)]) {
+            revert RulesNotApproved(input.structure, address(input.rules));
         }
         if (!input.rules
                 .validateProposal(

@@ -7,6 +7,7 @@ import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/Cont
 import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenStructureSnapshots.sol";
 import {CryptoSchemeRegistry} from "../crypto/CryptoSchemeRegistry.sol";
+import {BlobStore} from "../crypto/BlobStore.sol";
 import {IBallotVerifier} from "../crypto/IBallotVerifier.sol";
 
 /// @title EncryptedElection
@@ -82,6 +83,12 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => mapping(address trustee => bytes32)) public partialHashOf;
     mapping(uint256 electionId => mapping(address trustee => bytes32)) public submittedResultOf;
     mapping(uint256 electionId => uint256[]) private _totals;
+    /// The scheme's verifier when the election was created: replacing a scheme's verifier later does not change
+    /// the rules of a running election.
+    mapping(uint256 electionId => address) public verifierOf;
+    /// The public key as BlobStore chunks, needed on chain only when the election has a verifier.
+    mapping(uint256 electionId => address[]) private _publicKeyChunks;
+    mapping(uint256 electionId => bool) public publicKeyStored;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -109,6 +116,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     event ElectionFailed(uint256 indexed electionId, FailReason reason, uint256[] totals);
     event ElectionDisputed(uint256 indexed electionId);
     event ElectionCanceled(uint256 indexed electionId, bytes32 reasonHash);
+    event PublicKeyStored(uint256 indexed electionId, uint256 chunks);
+    /// @dev Emitted for elections without an on-chain verifier, so that trustees and auditors can check every proof
+    /// before counting a ballot.
+    event BallotProof(uint256 indexed electionId, address indexed voter, bytes32 ballotHash, bytes proof);
 
     error InvalidConfig();
     error SchemeNotUsable(bytes32 schemeId);
@@ -120,6 +131,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error NotTrustee();
     error AlreadyPublished();
     error InvalidProof();
+    error PublicKeyNotStored();
+    error PublicKeyAlreadyStored();
+    error NotOrganiserOrTrustee();
+    error CancelTooLate();
     error InvalidTotals();
     error WrongPublicKey();
 
@@ -170,6 +185,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
             isTrustee[electionId][trustees[i]] = true;
         }
         _trustees[electionId] = trustees;
+        verifierOf[electionId] = schemes.scheme(config.schemeId).verifier;
         emit ElectionCreated(
             electionId,
             config.contextId,
@@ -195,10 +211,47 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         emit PublicKeyPublished(electionId, publicKey);
     }
 
+    /// @notice Stores the public key on chain in chunks, for elections whose verifier needs it. Organisers or
+    /// trustees upload the chunks in order, then `sealPublicKey` checks them against the hash fixed at creation.
+    function storePublicKeyChunk(uint256 electionId, uint256 index, bytes calldata chunk) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        address sender = _msgSender();
+        if (!hasRole(ORGANISER_ROLE, sender) && !isTrustee[electionId][sender]) revert NotOrganiserOrTrustee();
+        if (publicKeyStored[electionId]) revert PublicKeyAlreadyStored();
+        address[] storage chunks = _publicKeyChunks[electionId];
+        if (index == 0) delete _publicKeyChunks[electionId]; // index 0 restarts an upload that went wrong
+        else if (index != chunks.length) revert InvalidConfig();
+        chunks.push(BlobStore.write(chunk));
+    }
+
+    function sealPublicKey(uint256 electionId) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (publicKeyStored[electionId]) revert PublicKeyAlreadyStored();
+        if (keccak256(publicKeyOf(electionId)) != e.config.publicKeyHash) revert WrongPublicKey();
+        publicKeyStored[electionId] = true;
+        emit PublicKeyStored(electionId, _publicKeyChunks[electionId].length);
+    }
+
+    /// @notice The public key stored on chain (empty if it was not stored).
+    function publicKeyOf(uint256 electionId) public view returns (bytes memory key) {
+        address[] storage chunks = _publicKeyChunks[electionId];
+        for (uint256 i = 0; i < chunks.length; ++i) {
+            key = bytes.concat(key, BlobStore.read(chunks[i]));
+        }
+    }
+
     /// @notice Stop an election, for example because its scheme was found broken. Re-run it with a new scheme.
+    /// Once voting has closed the partial decryptions may already show the result, so an election can then only be
+    /// stopped if its scheme was marked broken.
     function cancel(uint256 electionId, bytes32 reasonHash) external onlyRole(ORGANISER_ROLE) {
         Election storage e = _elections[electionId];
         if (e.status != Status.Active) revert NotActive();
+        if (
+            block.timestamp > e.config.start + e.config.votingDuration
+                && schemes.statusOf(e.config.schemeId) != CryptoSchemeRegistry.Status.Broken
+        ) revert CancelTooLate();
         e.status = Status.Canceled;
         emit ElectionCanceled(electionId, reasonHash);
     }
@@ -219,9 +272,14 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
         address voter = _msgSender();
         bytes32 h = keccak256(ballot);
-        address verifier = schemes.scheme(schemeId).verifier;
-        if (verifier != address(0) && !IBallotVerifier(verifier).verifyBallot(electionId, voter, h, proof)) {
-            revert InvalidProof();
+        address verifier = verifierOf[electionId];
+        if (verifier != address(0)) {
+            if (!publicKeyStored[electionId]) revert PublicKeyNotStored();
+            if (!IBallotVerifier(verifier).verifyBallot(electionId, voter, publicKeyOf(electionId), ballotCiphertext(ballot), proof)) {
+                revert InvalidProof();
+            }
+        } else if (proof.length != 0) {
+            emit BallotProof(electionId, voter, h, proof);
         }
 
         uint256 points;
@@ -357,6 +415,16 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         uint256 len = uint32(bytes4(ballot[12:16]));
         if (ballot.length < 16 + len) return bytes32(0);
         return keccak256(ballot[16:16 + len]);
+    }
+
+    /// @notice The ciphertext inside a ballot envelope (its third part); empty if the envelope is malformed.
+    function ballotCiphertext(bytes calldata ballot) public pure returns (bytes calldata ct) {
+        if (ballotSchemeId(ballot) == bytes32(0)) return ballot[0:0];
+        uint256 off = 16 + uint32(bytes4(ballot[12:16]));
+        if (ballot.length < off + 4) return ballot[0:0];
+        uint256 len = uint32(bytes4(ballot[off:off + 4]));
+        if (ballot.length != off + 4 + len) return ballot[0:0];
+        return ballot[off + 4:off + 4 + len];
     }
 
     function getElection(uint256 electionId) external view returns (Election memory) {
