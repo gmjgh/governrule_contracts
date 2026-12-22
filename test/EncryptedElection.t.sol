@@ -269,7 +269,7 @@ contract EncryptedElectionTest is UniversityFixture {
         elections.castBallot(id, ballot, "");
         uint256 used = before - gasleft();
         emit log_named_uint("execution gas for a 66 KiB ballot (calldata cost comes on top)", used);
-        assertLt(used, 2_000_000);
+        assertLt(used, 3_000_000);
     }
 
     function test_envelopeParserMatchesTheLibraryFormat() public view {

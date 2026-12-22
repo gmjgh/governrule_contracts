@@ -206,8 +206,9 @@ conservative upper bound.
 | n4096-q100 | 28.7 s | 11.8 s | 52 KiB | 208 KiB | 37.2 s | 65 / 79 |
 | hybrid n4096 + n2048 | 29.9 s | 11.9 s | 66 KiB | 264 KiB | 45.2 s | 29 / 33 |
 
-Partial decryption takes about 10 ms per trustee. On chain, a 66 KiB hybrid ballot costs about 0.9 million gas of
-execution (mostly log data) plus about 1.1 million for calldata, so about 15 ballots fit in a 30-million-gas block.
+Partial decryption takes about 10 ms per trustee. On chain, a 66 KiB hybrid ballot costs 0.9 to 2.1 million gas of
+execution (mostly log data; the figure differs between the local and CI Foundry versions and must be measured on the
+Besu network) plus about 1.1 million for calldata, so 10 to 15 ballots fit in a 30-million-gas block.
 
 **Reading:** the arithmetic is right and the noise budget holds, but 12 s per ballot in a browser is too slow. The
 cost is n^2 small multiplications with BigInt; a WebAssembly build with 64-bit or 128-bit native arithmetic (for
