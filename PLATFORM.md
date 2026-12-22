@@ -83,6 +83,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 
 ## Not done yet
 
-- The Diia adapter (needs partner credentials) and password sign-in (needs a decision on where passwords live).
+- The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
 - Commit-reveal and encrypted ballots in the web app; the post-quantum design is in the roadmap doc.
 - Streaming chat replies and conversation history storage (history stays in the browser).
