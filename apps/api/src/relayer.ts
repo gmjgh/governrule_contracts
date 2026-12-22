@@ -42,6 +42,16 @@ export class Relayer {
     return this.send(request);
   }
 
+  /** True when the forwarder would accept this signed request (signature, nonce and deadline). */
+  async isValidForward(req: ForwardRequest, signature: Hex) {
+    return this.client.publicClient.readContract({
+      address: this.client.deployment.forwarder,
+      abi: ERC2771ForwarderAbi,
+      functionName: "verify",
+      args: [{ from: req.from, to: req.to, value: BigInt(req.value), gas: BigInt(req.gas), deadline: Number(req.deadline), data: req.data, signature }],
+    });
+  }
+
   async relayForward(req: ForwardRequest, signature: Hex) {
     const args = [
       {

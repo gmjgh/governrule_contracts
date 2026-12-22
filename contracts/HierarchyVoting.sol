@@ -292,6 +292,10 @@ contract HierarchyVoting is
         Proposal storage proposal = proposals[proposalId];
         if (msg.value != proposal.totalValue) revert InvalidExecutionValue(proposal.totalValue, msg.value);
         if (!_proposalStillValid(proposalId)) revert ProposalNotExecutable();
+        // rules withdrawn after the proposal was made no longer let it pass
+        if (!approvedRules[proposal.structure][address(proposal.rules)]) {
+            revert RulesNotApproved(proposal.structure, address(proposal.rules));
+        }
 
         proposal.executed = true;
         ProposalCall[] storage calls = _proposalCalls[proposalId];

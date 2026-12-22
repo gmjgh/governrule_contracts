@@ -14,9 +14,16 @@ contract MockBallotPrecompile {
     fallback(bytes calldata input) external returns (bytes memory) {
         uint64 election = uint64(bytes8(input[48:56]));
         address voter = address(bytes20(input[56:76]));
-        uint256 pkLen = uint32(bytes4(input[76:80]));
-        bytes calldata pk = input[80:80 + pkLen];
-        uint256 off = 80 + pkLen;
+        uint256 chunks = uint8(input[76]);
+        bytes memory pk;
+        for (uint256 i = 0; i < chunks; ++i) {
+            address c = address(bytes20(input[77 + 20 * i:97 + 20 * i]));
+            bytes memory code = c.code;
+            bytes memory part = new bytes(code.length - 1);
+            for (uint256 j = 0; j < part.length; ++j) part[j] = code[j + 1];
+            pk = bytes.concat(pk, part);
+        }
+        uint256 off = 77 + 20 * chunks;
         uint256 ctLen = uint32(bytes4(input[off:off + 4]));
         bytes calldata ct = input[off + 4:off + 4 + ctLen];
         bytes calldata proof = input[off + 4 + ctLen:];
@@ -353,6 +360,44 @@ contract EncryptedElectionTest is UniversityFixture {
         vm.prank(a1);
         vm.expectRevert(EncryptedElection.TooManyBallots.selector);
         elections.castBallot(id, _envelope(SCHEME, "one too many"), "");
+    }
+
+    function test_keyUploadIsCapped() public {
+        (uint256 id,) = _provenElection();
+        uint256 cap = elections.MAX_KEY_CHUNKS();
+        for (uint256 i = 0; i < cap; ++i) {
+            vm.prank(t1);
+            elections.storePublicKeyChunk(id, i, hex"01");
+        }
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.TooManyKeyChunks.selector);
+        elections.storePublicKeyChunk(id, cap, hex"01");
+        vm.prank(t1);
+        elections.storePublicKeyChunk(id, 0, hex"02"); // a restart is still possible
+    }
+
+    function test_ineligibleCallerIsRefusedBeforeAnyProofCheck() public {
+        (uint256 id,) = _provenElection(); // key not stored: a proof check would revert with PublicKeyNotStored
+        vm.prank(makeAddr("outsider"));
+        vm.expectRevert(EncryptedElection.NotEligible.selector);
+        elections.castBallot(id, _envelope(SCHEME, "ct"), hex"00");
+    }
+
+    function test_precisionMustStayBelowThePlaintextModulus() public {
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256("k"),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1 << 20
+        });
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.createElection(c, cands, trustees, "x", "");
     }
 
     function test_ballotCiphertextParser() public view {

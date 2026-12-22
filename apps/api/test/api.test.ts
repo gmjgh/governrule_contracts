@@ -157,10 +157,20 @@ suite("api on devnet", () => {
     expect(res.status).toBe(500);
   });
 
-  it("pays gas only for verified accounts unless the relay is open", async () => {
+  it("checks the signature first, then pays gas only for verified accounts unless the relay is open", async () => {
     const strict = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
-    const request = { from: "0x000000000000000000000000000000000000dEaD", to: "0x0000000000000000000000000000000000000001", value: "0", gas: "100000", deadline: "0", data: "0x00" };
-    const res = await strict.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request, signature: `0x${"11".repeat(65)}` }) });
+    const { generatePrivateKey } = await import("viem/accounts");
+    const stranger = privateKeyToAccount(generatePrivateKey()); // signs correctly but is not bound to a person
+    const typed = await get(`/typed-data/election-vote?electionId=1&candidateIndex=0&voter=${stranger.address}`);
+    const m = typed.message;
+    const signature = await stranger.signTypedData({
+      domain: typed.domain, types: typed.types, primaryType: "ForwardRequest",
+      message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
+    });
+    const post = (body: unknown) => strict.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const unsigned = await post({ request: m, signature: `0x${"11".repeat(65)}` });
+    expect(unsigned.status).toBe(400);
+    const res = await post({ request: m, signature });
     expect(res.status).toBe(403);
     expect(((await res.json()) as any).error).toMatch(/verified accounts/);
   });

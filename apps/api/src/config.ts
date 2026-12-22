@@ -17,7 +17,7 @@ const Env = z.object({
   RELAY_POLICY: z.enum(["verified", "open"]).default("verified"),
   /** Relayed transactions per signer per minute, and the most gas one relayed request may ask for. */
   RELAY_PER_MINUTE: z.coerce.number().int().min(1).default(10),
-  RELAY_MAX_GAS: z.coerce.bigint().default(12_000_000n),
+  RELAY_MAX_GAS: z.coerce.bigint().default(20_000_000n),
   /** Chat requests per client per minute (the chat pays for a language model). */
   CHAT_PER_MINUTE: z.coerce.number().int().min(1).default(10),
   CORS_ORIGIN: z.string().default("*"),

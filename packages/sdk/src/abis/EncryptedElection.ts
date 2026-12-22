@@ -52,6 +52,19 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "MAX_KEY_CHUNKS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_PRECISION",
     "inputs": [],
     "outputs": [
@@ -685,6 +698,25 @@ export const EncryptedElectionAbi = [
         "name": "",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "publicKeyChunksOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
       }
     ],
     "stateMutability": "view"
@@ -1641,6 +1673,11 @@ export const EncryptedElectionAbi = [
   {
     "type": "error",
     "name": "TooManyBallots",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "TooManyKeyChunks",
     "inputs": []
   },
   {

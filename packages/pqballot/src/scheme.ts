@@ -5,7 +5,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 import * as lwe from "./lwe.js";
 import { pack, unpack, utf8, fromUtf8, hex } from "./container.js";
 import { mod, randomBytes } from "./math.js";
-import { WasmLwe, wasmBackend } from "./wasm.js";
+import { WasmLwe, paramsBytes, wasmBackend } from "./wasm.js";
 
 export interface DecryptResult {
   values: bigint[];
@@ -61,11 +61,11 @@ export class LweScheme implements BallotScheme {
     this.plaintextModulus = params.t;
   }
   describe() {
-    const { n, q, t, etaS, etaE, floodBits, insecure } = this.params;
-    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, flood: "gaussian-sigma-2^(floodBits-3)-cut-8sigma", insecure: Boolean(insecure) };
+    const { n, q, t, etaS, etaE, floodBits, insecure, crs } = this.params;
+    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, flood: "gaussian-sigma-2^(floodBits-3)-cut-8sigma", setup: crs ? "crs-v1" : "per-election", insecure: Boolean(insecure) };
   }
   newSetup() {
-    return lwe.newSeed();
+    return this.params.crs ? crsSeed(this.params) : lwe.newSeed();
   }
   /** The WebAssembly backend when it is loaded (initWasm) and fits these parameters. */
   private fast() {
@@ -193,6 +193,16 @@ function uniformBelow(t: bigint): bigint {
 // plaintext sums that wrap around t decode cleanly, which the hybrid scheme relies on.
 const T = 1n << 20n;
 
+/** keccak256("universitas-lwe-crs-v1" || 48-byte parameter block), as crs_seed in crates/pqballot-stark. */
+export function crsSeed(p: lwe.LweParams): Uint8Array {
+  const label = new TextEncoder().encode("universitas-lwe-crs-v1");
+  const params = paramsBytes(p);
+  const input = new Uint8Array(label.length + params.length);
+  input.set(label);
+  input.set(params, label.length);
+  return keccak_256(input);
+}
+
 export const LWE_PARAMS = {
   /** Tiny and fast. Only for tests: offers no security. */
   dev: { name: "dev-n128", n: 128, q: 2305843009211596801n /* 2^61 - 2^21 + 1 */, t: T, etaS: 1, etaE: 2, floodBits: 30, insecure: true, note: "Test parameters, no security." },
@@ -225,10 +235,11 @@ export const LWE_PARAMS = {
     etaS: 1,
     etaE: 21,
     floodBits: 40,
+    crs: true,
     note: "Candidate for proven ballots. Confirm with the lattice estimator.",
   },
   /** Goldilocks test set for fast proof tests. No security. */
-  devGoldilocks: { name: "dev-goldilocks-n64", n: 64, q: 0xffffffff00000001n, t: T, etaS: 1, etaE: 21, floodBits: 40, insecure: true, note: "Test parameters, no security." },
+  devGoldilocks: { name: "dev-goldilocks-n64", n: 64, q: 0xffffffff00000001n, t: T, etaS: 1, etaE: 21, floodBits: 40, insecure: true, crs: true, note: "Test parameters, no security." },
   /** n = 4096, log q = 100: within the HE Standard's quantum 128-bit bound, and room for 64-bit noise flooding. */
   n4096: {
     name: "n4096-q100",

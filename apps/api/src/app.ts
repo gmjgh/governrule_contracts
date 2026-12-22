@@ -37,19 +37,22 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   });
   const hasKey = (key: string | undefined) => Boolean(key && config.apiKeys.includes(key));
   // Fixed-window counters in memory: enough to stop one signer or client from draining the relayer or the chat.
+  // Only expired windows are dropped, so flooding the map with new keys cannot reset anyone's counter.
   const windows = new Map<string, { start: number; count: number }>();
   const allow = (bucket: string, perMinute: number) => {
     const now = Date.now();
+    if (windows.size > 100_000) for (const [k, w] of windows) if (now - w.start > 60_000) windows.delete(k);
     const w = windows.get(bucket);
     if (!w || now - w.start > 60_000) {
+      if (windows.size > 200_000) return false; // still full of live windows: refuse rather than forget them
       windows.set(bucket, { start: now, count: 1 });
-      if (windows.size > 100_000) windows.clear();
       return true;
     }
     w.count += 1;
     return w.count <= perMinute;
   };
-  const clientOf = (c: { req: { header: (n: string) => string | undefined } }) => c.req.header("x-forwarded-for")?.split(",")[0].trim() || "local";
+  // The client is the address the nearest proxy saw (the last x-forwarded-for entry), which a caller cannot choose.
+  const clientOf = (c: { req: { header: (n: string) => string | undefined } }) => c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
   /** Refusal reason, or null when the relayer may pay for this signer. */
   const relayRefusal = async (signer: Address, key: string | undefined, gas: bigint): Promise<string | null> => {
     if (gas > config.RELAY_MAX_GAS) return `a relayed request may ask for at most ${config.RELAY_MAX_GAS} gas`;
@@ -150,15 +153,19 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
         signature: sig,
       })
       .parse(await c.req.json());
-    const refusal = await relayRefusal(b.request.from as Address, c.req.header("x-api-key"), BigInt(b.request.gas));
-    if (refusal) return c.json({ error: refusal }, refusal.startsWith("too many") ? 429 : 403);
     const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury, client.deployment.encryptedElections].map((t) => t.toLowerCase());
     if (!allowedTargets.includes(b.request.to.toLowerCase())) {
       return c.json({ error: "the relayer only forwards calls to the voting, election, encrypted election and treasury modules" }, 400);
     }
+    const forward = { ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex };
+    if (BigInt(b.request.gas) > config.RELAY_MAX_GAS) return c.json({ error: `a relayed request may ask for at most ${config.RELAY_MAX_GAS} gas` }, 403);
+    // the signature first: nothing else (quotas, identity, proofs) runs for a request its signer did not sign
+    if (!(await relayer.isValidForward(forward, b.signature as Hex))) return c.json({ error: "invalid or expired forward request" }, 400);
+    const refusal = await relayRefusal(forward.from, c.req.header("x-api-key"), BigInt(b.request.gas));
+    if (refusal) return c.json({ error: refusal }, refusal.startsWith("too many") ? 429 : 403);
     if (b.request.to.toLowerCase() === client.deployment.encryptedElections.toLowerCase()) {
-      const refusal = await checkBallotProof(b.request.from as Address, b.request.data as Hex);
-      if (refusal) return c.json({ error: refusal }, 400);
+      const proofRefusal = await checkBallotProof(forward.from, forward.data);
+      if (proofRefusal) return c.json({ error: proofRefusal }, 400);
     }
     return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
   });
@@ -270,7 +277,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.post("/typed-data/encrypted-ballot", async (c) => {
     const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).default("0x") }).parse(await c.req.json());
     const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);
-    const gas = 500_000n + BigInt(Math.ceil(((b.ballot.length + b.proof.length) / 2) * 40)); // calldata, copies and log data
+    // inner call: copies and log data per byte, plus the ballot-proof precompile (6M + 8 per input byte) when there is a proof
+    const bytes = (b.ballot.length + b.proof.length - 4) / 2;
+    const gas = 1_500_000n + BigInt(Math.ceil(bytes * 24)) + (b.proof === "0x" ? 0n : 6_500_000n);
     return json(c, await client.forwardRequestTypedData(b.voter as Address, client.deployment.encryptedElections, data, gas));
   });
   app.get("/accounts/:account/allowance", async (c) => {

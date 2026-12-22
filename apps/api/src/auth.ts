@@ -35,9 +35,17 @@ const PROVIDER_IDS: Record<ProviderName, Hex> = {
 /** Remembers single-use tokens until they expire. */
 class SpentTokens {
   private readonly spent = new Map<string, number>(); // id -> expiry (ms)
+  private nextSweep = 0;
+  has(id: string) {
+    return this.spent.has(id);
+  }
   use(id: string, expiresAtMs: number) {
     const now = Date.now();
-    if (this.spent.size > 50_000) for (const [k, exp] of this.spent) if (exp < now) this.spent.delete(k);
+    if (now >= this.nextSweep) {
+      // drop expired entries at most once a minute, not on every call
+      for (const [k, exp] of this.spent) if (exp < now) this.spent.delete(k);
+      this.nextSweep = now + 60_000;
+    }
     if (this.spent.has(id)) throw new Error("this sign-in link or ticket was already used");
     this.spent.set(id, expiresAtMs);
   }
@@ -83,7 +91,8 @@ export class Auth {
     if (this.mac(body).slice(0, 16) !== nonce.slice(-16)) throw new Error("bad nonce");
     const issued = parseInt(body.slice(16), 16);
     if (Date.now() / 1000 - issued > 600) throw new Error("nonce expired");
-    this.spent.use(`nonce:${nonce}`, (issued + 600) * 1000);
+    if (this.spent.has(`nonce:${nonce}`)) throw new Error("this sign-in link or ticket was already used");
+    return () => this.spent.use(`nonce:${nonce}`, (issued + 600) * 1000);
   }
 
   private mac(value: string) {
@@ -158,7 +167,8 @@ export class Auth {
     const domain = normal.split("@")[1];
     if (!this.config.email.allowedDomains.includes(domain)) throw new Error("this email domain is not allowed");
     const token = await new SignJWT({ email: normal }).setProtectedHeader({ alg: "HS256" }).setJti(randomBytes(16).toString("hex")).setExpirationTime("15m").setAudience("email-link").sign(this.key);
-    await this.config.email.send(email, `${this.config.webUrl}/?email_token=${token}`);
+    // the link goes to the normalised address, so clicking it proves control of the mailbox the identity is for
+    await this.config.email.send(normal, `${this.config.webUrl}/?email_token=${token}`);
   }
 
   async emailVerify(token: string) {
@@ -189,12 +199,13 @@ export class Auth {
     const siwe = parseSiweMessage(input.message);
     const host = new URL(this.config.publicUrl).host;
     if (!siwe.nonce || !siwe.address) throw new Error("malformed sign-in message");
-    this.checkNonce(siwe.nonce);
+    const useNonce = this.checkNonce(siwe.nonce);
     if (!validateSiweMessage({ message: siwe, domain: host, nonce: siwe.nonce })) throw new Error("sign-in message is not for this site or has expired");
     if (siwe.chainId !== this.client.deployment.chainId) throw new Error("wrong chain in sign-in message");
     const ok = await this.client.publicClient.verifySiweMessage({ message: input.message, signature: input.signature, domain: host });
     if (!ok) throw new Error("wallet signature does not match");
-    // only now, with a valid wallet signature, use up the ticket (a bad attempt must not burn it)
+    // only now, with a valid wallet signature, use up the nonce and the ticket (a bad attempt must not burn them)
+    useNonce();
     const { provider, subject } = await this.readTicket(input.ticket, true);
 
     const account = siwe.address as Address;

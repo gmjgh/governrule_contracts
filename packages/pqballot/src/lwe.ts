@@ -26,6 +26,11 @@ export interface LweParams {
   floodBits: number;
   /** True for parameter sets that exist only for tests. */
   insecure?: boolean;
+  /**
+   * The public matrix A comes from a common reference string fixed per parameter set (crsSeed), not from a seed
+   * chosen per election. The chain's ballot-proof check accepts only such keys, because it can then keep A in memory.
+   */
+  crs?: boolean;
   /** Where the parameters come from and what is still to be checked. */
   note: string;
 }

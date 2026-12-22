@@ -310,13 +310,22 @@ keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be 
   verifier through JNA. `StarkBallotVerifier` calls it, and `EncryptedElection.castBallot` refuses a ballot whose
   proof fails. The verifier needs the public key, which is too large for storage slots, so organisers or trustees
   store it once per election as contract code (`storePublicKeyChunk`, `sealPublicKey`, checked against the hash
-  fixed at creation). An election keeps the verifier its scheme had when it was created.
+  fixed at creation, at most 96 chunks), and the precompile reads it from those contracts in the world state. An
+  election keeps the verifier its scheme had when it was created.
+- **What the chain's check refuses:** any parameter set other than n4096-goldilocks, keys not built on the common
+  reference string (the matrix A is derived from a fixed label per parameter set, so every validator keeps it in
+  memory), zero or more than 64 candidates, inputs of the wrong size and proofs of the wrong shape, all before the
+  heavy work. The second review showed that without this a caller could choose n and make every validator work for
+  minutes on one call.
 - **Chains without the precompile (the anvil devnet):** the proof goes into a `BallotProof` event, and the SDK's tally
   checks every counted ballot's proof and leaves out ballots without a valid one (tested: a voter who re-votes
   directly with an unproven ballot is left out). Trustees must load the proof module to tally.
 - **Relayer:** the API also refuses to relay a ballot without a valid proof, before paying for it.
-- **Cost:** about 0.5 s of CPU per ballot on each validator. The precompile charges 3,000,000 gas plus 4 per byte,
-  so with 30 million gas and 2-second blocks about five ballots fit in a block, roughly 9,000 an hour.
+- **Cost:** about 0.1 s of CPU per ballot on each validator with A in memory (0.5 s without). The precompile
+  charges 6,000,000 gas plus 8 per input byte, about 60 million gas per second of verification. A proven ballot
+  transaction needs about 20 to 25 million gas, most of it the proof as calldata (EIP-7623 prices data-heavy
+  transactions at 40 gas per byte), so the example genesis uses a 100 million gas limit: about four ballots per
+  2-second block, roughly 7,000 an hour. The relayer account must be exempt with a per-block quota above that.
 
 ### 13.5 Noise-flooding margin and the choice of Goldilocks (decision of 22 December 2026, corrected after review)
 
@@ -327,15 +336,26 @@ first version of this section; the figures below are the corrected ones.
 **The setting.** Each trustee publishes `d_i = c1 S_i + f_i` once. The textbook "noise flooding" proof asks that
 `d_i` be statistically indistinguishable from a value that does not depend on `S_i`, which needs `f_i` to exceed the
 tally noise `e` it hides by about 2^40. That proof is written for many decryptions under one key. Our protocol uses
-each key once: fresh key shares per election, one partial decryption per trustee, of the encrypted total, and the
-trustee software (`decryptOnce`) refuses a second, different decryption and destroys the share afterwards.
+each key once: fresh key shares per election, and one partial decryption per trustee, of the encrypted total. The
+contract enforces one partial per trustee per election (`AlreadyPublished`); the library's `decryptOnce` refuses a
+second, different decryption with the same share and can destroy it, but the trustee software has to use it, and
+nothing on chain stops a trustee from reusing a key share in another election.
 
 **The flooding.** `f_i` is a rounded Gaussian with standard deviation `sigma = 2^37` (`floodBits - 3`), cut at
 `2^40 = 8 sigma`. The cut changes the distribution by less than 2^-49 per value, which is added to the bounds below
 as a statistical-distance term; the Rényi bound is for the uncut Gaussian (a cut distribution has infinite
 divergence from a shifted one, so the cut must be handled this way).
 
-**The margin depends on the electorate.** The tally noise is the weighted sum of the ballots' noise, about
+**The margin assumes honest noise, and a coordinated group can shrink it.** The proof bounds each voter's own
+noise (|e| <= 31, ternary r), not how the noise of many ballots adds up. Honest noise is random and adds like a
+random walk; colluding voters who all pick e1 = +31 make it add coherently. For the rector-election weights the
+tally noise can then reach about 2^31, so `sigma / |e|` falls to about 2^6 and `R_2` to about 1.004, a statistical
+distance near 0.04 by Pinsker: no meaningful decisional bound. Even uncoordinated voters at the maximum noise are
+about 2^2.8 noisier than honest ones. The worst case the proof allows is the one to plan for, which is a further
+reason to adopt the multi-party decryption below; a tighter error range in the proof (for example |e| <= 21, the
+sampler's own bound) helps a little.
+
+**For honest voters, the margin depends on the electorate.** The tally noise is the weighted sum of the ballots' noise, about
 `359 * sqrt(sum of the squared points)`. For the rector-election example its standard deviation is about 2^23, so
 `sigma / |e|` is about 2^12 to 2^14 (not 2^15 as first stated: the earlier figure used 2^40 as the width). For a
 committee of three voters, whose points are large, the margin falls to about 2^8. Small electorates should use a
@@ -351,11 +371,11 @@ and Gaussian flooding with standard deviation `sigma`, `R_2(e + D_sigma || D_sig
 
 What this gives, stated carefully:
 
-- **Search problems** (recover a key share, decrypt a single ballot): an event of probability `epsilon` in the real
-  protocol has probability at least `epsilon^2 / R_2` in an ideal protocol whose partial decryptions reveal nothing.
-  The square root roughly halves the bit security of low-success attacks, so a 128-bit LWE set keeps about 64 bits
-  against such attacks in the worst case. n = 4096 with log q = 64 sits well above 128 bits (section 13.2), which is
-  why we accept this.
+- **Search problems** (recover a key share, decrypt a single ballot): with Rényi divergence of order `a`,
+  `P_real <= (R_a * P_ideal)^(1 - 1/a)`. Order 2 gives `P_ideal >= P_real^2 / R_2`, a square root; but `R_a` for a
+  Gaussian shift is `exp(a e^2 / (2 sigma^2))`, still close to 1 for large orders (about 1.0007 at `a = 2^10` with
+  honest noise), so the exponent `1 - 1/a` is close to 1 and almost no security is lost. The first version of this
+  section said the square root halves the bit security; that was the order-2 bound only, and too pessimistic.
 - **Decisional privacy** (telling which way someone voted): this argument does not give a strong bound. Pinsker's
   inequality turns `R_2` into a statistical distance of about `sqrt(ln R_2 / 2)`, roughly 2^-10.7 per election,
   which is weak. Ballot privacy against an adversary who sees the partial decryptions therefore rests on the
@@ -395,8 +415,9 @@ for benchmarks.
 - Proof of correct partial decryption for trustees.
 - The SIS parameters of the commitment (64 rows over Goldilocks for vectors of length 16,384 with entries up to 31)
   need the same lattice-estimator check as the encryption.
-- The two alpha checks bound a false ciphertext by 2^-104; a third alpha, or alphas in the extension field, would
-  bring that part up to the 128-bit level of the rest of the proof.
+- The two alpha checks bound a false ciphertext by 2^-104 per attempt, and a prover can re-randomise `h` cheaply to
+  try again, so this part is below the 128 bits of the FRI part; a third alpha, or alphas in the extension field,
+  would close the gap. Until then the proof's overall soundness should be quoted as about 100 bits, not 128.
 - The proof binds the election id but not the contract or chain id; two EncryptedElection deployments with the same
   election ids would accept each other's proofs.
 - Multi-party decryption without published partials (section 13.5).

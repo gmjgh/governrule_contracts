@@ -135,7 +135,10 @@ contract DeployUniversity is Script {
     function _configure() internal {
         UniversityModel.configure(org);
         UniversityModel.configureMandates(mandates);
-        gas.setExemption(address(forwarder), true, 0, 0, 0);
+        // The chain's rule looks at the transaction's sender, so the relayer account is what must be exempt, with a
+        // per-block quota large enough for proven ballots (about 15M gas of calldata and verification each).
+        // DEVNET default: the API tests' relayer key. Set RELAYER_ADDRESS for any real network.
+        gas.setExemption(vm.envOr("RELAYER_ADDRESS", address(0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC)), true, 60_000_000, 0, 0);
         identity.setProvider(keccak256("identity.university-sso"), "university-sso", true, 365 days);
         identity.setProvider(keccak256("identity.diia"), "diia", true, 365 days);
         identity.setProvider(keccak256("identity.email"), "email", true, 180 days);
@@ -253,13 +256,13 @@ contract DeployUniversity is Script {
     function _configureEncryptedElections() internal {
         cryptoSchemes.addScheme(
             "lwe-regev-v1:n4096-q100",
-            0xaba0477645a989b7a8103f4d457b14f8ab525606e665bf8b28042b8b0f6fe0e0,
+            0x49337752e30bd93dff8d616d3a28a2d91dfae19efc4828c4ea2f3806ac647fb8,
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
         cryptoSchemes.addScheme(
             "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n4096-goldilocks)",
-            0x8ad17a9a0c50d51e5c9fd3e3e273a5bc076cd1e7cd9ad073e1a7d3e01b517c5c,
+            0xb705e9aaa0ea82e53a25d2b6b2e520356a7497e749baa6a88b83fb68bab68d45,
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
@@ -273,27 +276,27 @@ contract DeployUniversity is Script {
         }
         cryptoSchemes.addScheme(
             "lwe-regev-v1:n4096-goldilocks",
-            0xe0a06084f94a16ebd4cfbe4b481bf6c546f42f27aa61dbcd1535acacacac8c53,
+            0x55159ebc3289fdcece2646edc36c9cddeec3b299359604e2e536be88d8259924,
             proofVerifier,
             "docs/encrypted-ballot-spec.md#13"
         );
         if (block.chainid == 31337) {
             cryptoSchemes.addScheme(
                 "lwe-regev-v1:dev-goldilocks-n64",
-                0x7cfd9a4f90d75c1e969e5f685f11dd146633ad28bd98ba8af647a28ae4366a39,
+                0x92feb854cadb05f7a92b29ff6ef632fcbded2782084bba3ebff9091fb3de630b,
                 address(0),
                 "INSECURE test parameters"
             );
             // Test-only schemes, fast enough for the devnet; never registered on a real network.
             cryptoSchemes.addScheme(
                 "lwe-regev-v1:dev-n128",
-                0x3669237ce305c48d721352595e2806c745d8dee8eef69aa3d92b2a49eb592655,
+                0xb8d5c2e60a7e591cfbcd415c7ceff54bc849cf6d0a887d5efb972291ac54fb73,
                 address(0),
                 "INSECURE test parameters"
             );
             cryptoSchemes.addScheme(
                 "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)",
-                0x0e4fb28db3e5a0d393ec36e1fd84d93cd51b00f0112ad3f43cc32f3f07d8432b,
+                0x5f0eab5febadc441a39563da966019037bcf458023999a05d2039b2e00085689,
                 address(0),
                 "INSECURE test parameters"
             );

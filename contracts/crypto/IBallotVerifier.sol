@@ -6,12 +6,13 @@ pragma solidity ^0.8.26;
 /// arrives together with a new scheme; an election keeps the verifier its scheme had when it was created.
 /// On Universitas the verifier calls the ballot-proof precompile.
 interface IBallotVerifier {
-    /// @param publicKey the election's joint public key (its hash is fixed at creation)
+    /// @param publicKeyChunks the BlobStore contracts that hold the election's joint public key, in order (its hash
+    /// was checked against the one fixed at creation when it was sealed); the verifier reads the key from them
     /// @param ciphertext the ciphertext inside the ballot envelope
     function verifyBallot(
         uint256 electionId,
         address voter,
-        bytes calldata publicKey,
+        address[] calldata publicKeyChunks,
         bytes calldata ciphertext,
         bytes calldata proof
     ) external view returns (bool);

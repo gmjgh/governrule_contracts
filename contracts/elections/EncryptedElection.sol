@@ -93,8 +93,11 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
-    /// Points must fit the plaintext modulus t = 2^20 of the ballot schemes.
-    uint32 public constant MAX_PRECISION = 1 << 20;
+    /// Points must stay below the plaintext modulus t = 2^20 of the ballot schemes: a total of exactly t would wrap
+    /// to 0 when decrypted.
+    uint32 public constant MAX_PRECISION = (1 << 20) - 1;
+    /// A public key of up to 64 candidates at n = 4096 is about 2 MiB, 86 chunks of BlobStore.MAX_CHUNK.
+    uint256 public constant MAX_KEY_CHUNKS = 96;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -142,6 +145,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error NotOrganiserOrTrustee();
     error CancelTooLate();
     error TooManyBallots();
+    error TooManyKeyChunks();
     error InvalidTotals();
     error WrongPublicKey();
 
@@ -230,6 +234,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         address[] storage chunks = _publicKeyChunks[electionId];
         if (index == 0) delete _publicKeyChunks[electionId]; // index 0 restarts an upload that went wrong
         else if (index != chunks.length) revert InvalidConfig();
+        if (index >= MAX_KEY_CHUNKS) revert TooManyKeyChunks();
         chunks.push(BlobStore.write(chunk));
     }
 
@@ -245,9 +250,25 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// @notice The public key stored on chain (empty if it was not stored).
     function publicKeyOf(uint256 electionId) public view returns (bytes memory key) {
         address[] storage chunks = _publicKeyChunks[electionId];
+        uint256 total;
         for (uint256 i = 0; i < chunks.length; ++i) {
-            key = bytes.concat(key, BlobStore.read(chunks[i]));
+            total += chunks[i].code.length - 1;
         }
+        key = new bytes(total); // one allocation, filled in place: no quadratic copying
+        uint256 off;
+        for (uint256 i = 0; i < chunks.length; ++i) {
+            address c = chunks[i];
+            uint256 len = c.code.length - 1;
+            assembly ("memory-safe") {
+                extcodecopy(c, add(add(key, 0x20), off), 1, len)
+            }
+            off += len;
+        }
+    }
+
+    /// @notice The BlobStore contracts that hold the stored public key, in order.
+    function publicKeyChunksOf(uint256 electionId) external view returns (address[] memory) {
+        return _publicKeyChunks[electionId];
     }
 
     /// @notice Stop an election, for example because its scheme was found broken. Re-run it with a new scheme.
@@ -279,12 +300,21 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (ballotSchemeId(ballot) != schemeId) revert WrongScheme();
 
         address voter = _msgSender();
+        // cheap checks first: an ineligible caller must not make the chain verify a proof
+        bool first = ballotHashOf[electionId][voter] == bytes32(0);
+        uint256 weight;
+        if (first) {
+            weight = e.config.electorate.memberVotingWeightAt(voter, e.config.contextId, e.snapshotBlock);
+            if (weight == 0) revert NotEligible();
+        }
         if (++ballotsCastBy[electionId][voter] > MAX_BALLOTS_PER_VOTER) revert TooManyBallots();
         bytes32 h = keccak256(ballot);
         address verifier = verifierOf[electionId];
         if (verifier != address(0)) {
             if (!publicKeyStored[electionId]) revert PublicKeyNotStored();
-            if (!IBallotVerifier(verifier).verifyBallot(electionId, voter, publicKeyOf(electionId), ballotCiphertext(ballot), proof)) {
+            if (!IBallotVerifier(verifier).verifyBallot(
+                    electionId, voter, _publicKeyChunks[electionId], ballotCiphertext(ballot), proof
+                )) {
                 revert InvalidProof();
             }
         } else if (proof.length != 0) {
@@ -292,9 +322,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         }
 
         uint256 points;
-        if (ballotHashOf[electionId][voter] == bytes32(0)) {
-            uint256 weight = e.config.electorate.memberVotingWeightAt(voter, e.config.contextId, e.snapshotBlock);
-            if (weight == 0) revert NotEligible();
+        if (first) {
             points = (weight * e.config.precision) / e.eligibleWeight;
             pointsOf[electionId][voter] = points;
             e.castWeight += weight;

@@ -64,6 +64,22 @@ contract RulesAllowlistTest is Test {
         assertTrue(voting.approvedRules(address(0), address(rogue)));
     }
 
+    function test_withdrawnRulesStopProposalsAlreadyMade() public {
+        vm.prank(admin);
+        voting.setRulesApproved(address(0), address(rogue), true);
+        vm.prank(attacker);
+        uint256 id = voting.propose(_input(IHierarchyVotingRules(address(rogue))));
+        vm.prank(attacker);
+        voting.castVote(id, 1, "");
+        vm.prank(admin);
+        voting.setRulesApproved(address(0), address(rogue), false);
+        vm.warp(block.timestamp + 2);
+        vm.prank(attacker);
+        vm.expectRevert(abi.encodeWithSelector(HierarchyVoting.RulesNotApproved.selector, address(0), address(rogue)));
+        voting.execute(id);
+        assertEq(attacker.balance, 0);
+    }
+
     function test_withdrawnRulesStopNewProposals() public {
         vm.prank(admin);
         voting.setRulesApproved(address(0), address(rogue), true);
