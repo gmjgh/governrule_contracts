@@ -13,6 +13,8 @@ import {MultiRoundElection} from "../contracts/elections/MultiRoundElection.sol"
 import {RecordRegistry} from "../contracts/modules/RecordRegistry.sol";
 import {MandateRegistry} from "../contracts/modules/MandateRegistry.sol";
 import {IdentityRegistry} from "../contracts/modules/IdentityRegistry.sol";
+import {UCreditTreasury} from "../contracts/modules/UCreditTreasury.sol";
+import {HistoryIndex} from "../contracts/core/HistoryIndex.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
@@ -29,6 +31,8 @@ contract DeployUniversity is Script {
     RecordRegistry internal records;
     MandateRegistry internal mandates;
     IdentityRegistry internal identity;
+    UCreditTreasury internal treasury;
+    HistoryIndex internal history;
     GasExemptionRegistry internal gas;
     ValidatorRegistry internal validators;
 
@@ -37,8 +41,10 @@ contract DeployUniversity is Script {
         vm.startBroadcast();
         _deployCore(admin);
         _deployModules(admin);
+        _deployHistoryAndTreasury(admin);
         _register();
         _configure();
+        _configureHistoryAndTreasury();
         vm.stopBroadcast();
         _log();
         _write();
@@ -58,6 +64,8 @@ contract DeployUniversity is Script {
         vm.serializeAddress(k, "records", address(records));
         vm.serializeAddress(k, "mandates", address(mandates));
         vm.serializeAddress(k, "identity", address(identity));
+        vm.serializeAddress(k, "history", address(history));
+        vm.serializeAddress(k, "treasury", address(treasury));
         vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
         string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
@@ -65,21 +73,33 @@ contract DeployUniversity is Script {
 
     function _deployCore(address admin) internal {
         forwarder = new ERC2771Forwarder("UniversitasForwarder");
-        modules = ModuleRegistry(_proxy(address(new ModuleRegistry()), abi.encodeCall(ModuleRegistry.initialize, (admin))));
+        modules =
+            ModuleRegistry(_proxy(address(new ModuleRegistry()), abi.encodeCall(ModuleRegistry.initialize, (admin))));
         org = OrgStructure(_proxy(address(new OrgStructure()), abi.encodeCall(OrgStructure.initialize, (admin))));
         voting = HierarchyVoting(
-            payable(_proxy(address(new HierarchyVoting(address(forwarder))), abi.encodeCall(HierarchyVoting.initialize, (admin))))
+            payable(_proxy(
+                    address(new HierarchyVoting(address(forwarder))),
+                    abi.encodeCall(HierarchyVoting.initialize, (admin))
+                ))
         );
         rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
     }
 
     function _deployModules(address admin) internal {
         elections = MultiRoundElection(
-            _proxy(address(new MultiRoundElection(address(forwarder))), abi.encodeCall(MultiRoundElection.initialize, (admin)))
+            _proxy(
+                address(new MultiRoundElection(address(forwarder))),
+                abi.encodeCall(MultiRoundElection.initialize, (admin))
+            )
         );
-        records = RecordRegistry(_proxy(address(new RecordRegistry()), abi.encodeCall(RecordRegistry.initialize, (admin))));
-        mandates = MandateRegistry(_proxy(address(new MandateRegistry()), abi.encodeCall(MandateRegistry.initialize, (admin))));
-        identity = IdentityRegistry(_proxy(address(new IdentityRegistry()), abi.encodeCall(IdentityRegistry.initialize, (admin))));
+        records =
+            RecordRegistry(_proxy(address(new RecordRegistry()), abi.encodeCall(RecordRegistry.initialize, (admin))));
+        mandates = MandateRegistry(
+            _proxy(address(new MandateRegistry()), abi.encodeCall(MandateRegistry.initialize, (admin)))
+        );
+        identity = IdentityRegistry(
+            _proxy(address(new IdentityRegistry()), abi.encodeCall(IdentityRegistry.initialize, (admin)))
+        );
         gas = new GasExemptionRegistry(admin, 5_000_000, 50_000_000, 7_200);
         address[] memory initialValidators = new address[](1);
         initialValidators[0] = admin;
@@ -94,6 +114,8 @@ contract DeployUniversity is Script {
         modules.setModule(keccak256("records"), address(records), "records", "");
         modules.setModule(keccak256("mandates"), address(mandates), "mandates", "");
         modules.setModule(keccak256("identity"), address(identity), "identity", "");
+        modules.setModule(keccak256("history"), address(history), "history", "");
+        modules.setModule(keccak256("treasury"), address(treasury), "treasury", "");
         modules.setModule(keccak256("chain.gas-exemptions"), address(gas), "chain", "");
         modules.setModule(keccak256("chain.validators"), address(validators), "chain", "");
     }
@@ -128,6 +150,71 @@ contract DeployUniversity is Script {
         );
     }
 
+    /// @dev The on-chain history index and the uCredit treasury.
+    function _deployHistoryAndTreasury(address admin) internal {
+        history = HistoryIndex(_proxy(address(new HistoryIndex()), abi.encodeCall(HistoryIndex.initialize, (admin))));
+        treasury = UCreditTreasury(
+            payable(_proxy(
+                    address(new UCreditTreasury(address(forwarder))),
+                    abi.encodeCall(UCreditTreasury.initialize, (admin, identity))
+                ))
+        );
+    }
+
+    function _configureHistoryAndTreasury() internal {
+        bytes32 writer = history.WRITER_ROLE();
+        history.grantRole(writer, address(voting));
+        history.grantRole(writer, address(elections));
+        history.grantRole(writer, address(records));
+        history.grantRole(writer, address(mandates));
+        history.grantRole(writer, address(identity));
+        history.grantRole(writer, address(treasury));
+        voting.setHistoryIndex(address(history));
+        elections.setHistoryIndex(address(history));
+        records.setHistoryIndex(address(history));
+        mandates.setHistoryIndex(address(history));
+        identity.setHistoryIndex(address(history));
+        treasury.setHistoryIndex(address(history));
+
+        // Monthly allowance: people verified by university SSO or Diia (not email alone) can claim
+        // 100 uCredit a month, up to 1,000,000 uCredit a month in total. Governance can change both.
+        treasury.setAllowanceProvider(keccak256("identity.university-sso"), true);
+        treasury.setAllowanceProvider(keccak256("identity.diia"), true);
+        treasury.configureAllowance(
+            UCreditTreasury.AllowanceConfig({
+                enabled: true,
+                amountPerPeriod: 100 ether,
+                budgetPerPeriod: 1_000_000 ether,
+                periodSeconds: 30 days,
+                startsAt: uint64(block.timestamp)
+            })
+        );
+        // Grants to app builders are decided by vote: the voting engine may call treasury.grant.
+        treasury.grantRole(treasury.GRANTER_ROLE(), address(voting));
+        bytes32 grantAction = keccak256("action.treasury-grant");
+        rules.configureRule(
+            grantAction,
+            TokenStructureVotingRules.RuleConfig({
+                exists: true,
+                restrictTargets: true,
+                restrictSelectors: true,
+                votingPeriod: 7 days,
+                quorumBps: 5001,
+                approvalThresholdBps: 5001,
+                minimumProposerWeight: 1
+            })
+        );
+        rules.setActionTarget(grantAction, address(treasury), true);
+        rules.setActionTargetSelector(grantAction, address(treasury), UCreditTreasury.grant.selector, true);
+
+        // On Universitas the genesis file funds the treasury. On a devnet, send part of the deployer's balance.
+        uint256 fund = vm.envOr("TREASURY_FUND_WEI", uint256(1_000 ether));
+        if (fund > 0 && msg.sender.balance > fund + 10 ether) {
+            (bool ok,) = address(treasury).call{value: fund}("");
+            require(ok, "fund treasury");
+        }
+    }
+
     function _log() internal view {
         console2.log("moduleRegistry", address(modules));
         console2.log("forwarder", address(forwarder));
@@ -137,6 +224,8 @@ contract DeployUniversity is Script {
         console2.log("records", address(records));
         console2.log("mandates", address(mandates));
         console2.log("identity", address(identity));
+        console2.log("history", address(history));
+        console2.log("treasury", address(treasury));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");

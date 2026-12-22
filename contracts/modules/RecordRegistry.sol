@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
+import {HistoryWriter} from "../core/HistoryWriter.sol";
 
 /// @title RecordRegistry
 /// @notice Append-only, non-repudiable log of organisational events: decisions, decrees, minutes, diplomas,
@@ -10,7 +11,7 @@ import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
 /// that amends the old one, and a withdrawal is a revocation that keeps the original visible.
 /// @dev Issuing rights are per record type: role = keccak256(abi.encode("ISSUER", recordType)). Co-signatures let
 /// several officials (for example a secretary and a rector) put their names on the same record.
-contract RecordRegistry is GovernedUpgradeable {
+contract RecordRegistry is GovernedUpgradeable, HistoryWriter {
     struct Record {
         bytes32 recordType;
         bytes32 unitId;
@@ -53,6 +54,10 @@ contract RecordRegistry is GovernedUpgradeable {
         __Governed_init(admin);
     }
 
+    function setHistoryIndex(address index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setHistoryIndex(index);
+    }
+
     function issuerRole(bytes32 recordType) public pure returns (bytes32) {
         return keccak256(abi.encode("ISSUER", recordType));
     }
@@ -83,6 +88,12 @@ contract RecordRegistry is GovernedUpgradeable {
         _byHash[contentHash].push(recordId);
         _byTypeAndUnit[recordType][unitId].push(recordId);
         emit RecordIssued(recordId, recordType, unitId, _msgSender(), contentHash, amends, sourceProposalId, uri);
+        _logHistory(
+            keccak256("record.issued"),
+            bytes32(recordId),
+            recordType,
+            _keys2(_accountKey(_msgSender()), _unitKey(unitId))
+        );
     }
 
     /// @notice Adds the caller's name to a record. Any issuer of that record type may co-sign.
@@ -93,6 +104,12 @@ contract RecordRegistry is GovernedUpgradeable {
         hasSigned[recordId][_msgSender()] = true;
         _signers[recordId].push(_msgSender());
         emit RecordSigned(recordId, _msgSender());
+        _logHistory(
+            keccak256("record.signed"),
+            bytes32(recordId),
+            r.recordType,
+            _keys2(_accountKey(_msgSender()), _unitKey(r.unitId))
+        );
     }
 
     function revoke(uint256 recordId, bytes32 reasonHash) external {
@@ -101,6 +118,12 @@ contract RecordRegistry is GovernedUpgradeable {
         if (r.revoked) revert AlreadyRevoked(recordId);
         r.revoked = true;
         emit RecordRevoked(recordId, _msgSender(), reasonHash);
+        _logHistory(
+            keccak256("record.revoked"),
+            bytes32(recordId),
+            reasonHash,
+            _keys2(_accountKey(_msgSender()), _unitKey(r.unitId))
+        );
     }
 
     function getRecord(uint256 recordId) external view returns (Record memory) {

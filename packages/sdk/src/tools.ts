@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Address, Hex } from "viem";
 import type { UniversitasClient } from "./client.js";
-import { id } from "./ids.js";
+import { id, University } from "./ids.js";
 import { toJson } from "./json.js";
 
 const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/, "a 32-byte hex id, e.g. from resolve_id");
@@ -123,6 +123,41 @@ export const tools = [
     description: "Whether an account is linked to a verified identity (university SSO, Diia, email or a university-issued key). Shows providers and expiry, never personal data.",
     input: z.object({ account: addr }),
     run: (c, a) => c.identityStatus(a.account as Address),
+  }),
+  tool({
+    name: "get_history",
+    description:
+      "History from the chain's own index, newest first: everything about an account, a unit, or one kind of event (e.g. 'vote.cast', 'record.issued', 'mandate.appointed', 'election.decided', 'treasury.granted'). Each entry has its block and time.",
+    input: z.object({
+      by: z.enum(["account", "unit", "kind", "module"]),
+      value: z.string().describe("an 0x address for account/module, a 32-byte unit id, or a kind label"),
+      ...page,
+    }),
+    run: (c, a) => c.history(a.by, a.value, a.offset, a.limit),
+  }),
+  tool({
+    name: "get_treasury",
+    description: "The uCredit treasury: balance, totals granted and claimed, and the monthly allowance for verified people.",
+    input: z.object({}),
+    run: (c) => c.treasury(),
+  }),
+  tool({
+    name: "prepare_allowance_claim",
+    description:
+      "Prepare this month's uCredit allowance claim for a verified person to sign. Does NOT claim: returns a signature request the person approves in their wallet; the relayer pays the gas.",
+    write: true,
+    input: z.object({ account: addr, provider: z.enum(["universitySso", "diia"]).default("universitySso") }),
+    run: async (c, a) => {
+      const providerId = University.identityProviders[a.provider];
+      const canClaim = await c.canClaimAllowance(a.account as Address, providerId);
+      if (!canClaim) return { kind: "not_available", reason: "not verified with this provider, already claimed this month, or the monthly budget is used up" };
+      return {
+        kind: "signature_request",
+        summary: "Claim this month's uCredit allowance",
+        typedData: await c.forwardRequestTypedData(a.account as Address, c.deployment.treasury, c.claimAllowanceCalldata(providerId), 600_000n),
+        submit: { endpoint: "/relay/forward", fields: ["request", "signature"] },
+      };
+    },
   }),
   tool({
     name: "prepare_proposal_vote",

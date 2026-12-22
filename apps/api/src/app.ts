@@ -122,8 +122,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
         signature: sig,
       })
       .parse(await c.req.json());
-    if (b.request.to.toLowerCase() !== client.deployment.elections.toLowerCase() && b.request.to.toLowerCase() !== client.deployment.hierarchyVoting.toLowerCase()) {
-      return c.json({ error: "the relayer only forwards calls to the voting and election modules" }, 400);
+    const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury].map((t) => t.toLowerCase());
+    if (!allowedTargets.includes(b.request.to.toLowerCase())) {
+      return c.json({ error: "the relayer only forwards calls to the voting, election and treasury modules" }, 400);
     }
     return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
   });
@@ -148,6 +149,33 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.post("/auth/bind", async (c) => {
     const b = z.object({ ticket: z.string(), message: z.string(), signature: sig }).parse(await c.req.json());
     return json(c, await needAuth().bind({ ...b, signature: b.signature as Hex }));
+  });
+  // ---------------------------------------------------------------- history and treasury (read from the chain)
+  const historyQuery = (c: { req: { query: (k: string) => string | undefined } }) => ({
+    offset: z.coerce.number().int().min(0).default(0).parse(c.req.query("offset") ?? 0),
+    limit: z.coerce.number().int().min(1).max(100).default(20).parse(c.req.query("limit") ?? 20),
+    newestFirst: c.req.query("order") !== "oldest",
+  });
+  app.get("/history/account/:account", async (c) => {
+    const q = historyQuery(c);
+    return json(c, await client.history("account", addr.parse(c.req.param("account")), q.offset, q.limit, q.newestFirst));
+  });
+  app.get("/history/unit/:unitId", async (c) => {
+    const q = historyQuery(c);
+    return json(c, await client.history("unit", z.string().regex(/^0x[0-9a-fA-F]{64}$/).parse(c.req.param("unitId")), q.offset, q.limit, q.newestFirst));
+  });
+  app.get("/history/kind/:kind", async (c) => {
+    const q = historyQuery(c);
+    return json(c, await client.history("kind", z.string().min(1).parse(c.req.param("kind")), q.offset, q.limit, q.newestFirst));
+  });
+  app.get("/treasury", async (c) => json(c, await client.treasury()));
+  app.get("/accounts/:account/allowance", async (c) => {
+    const account = addr.parse(c.req.param("account")) as Address;
+    return json(c, { account, canClaim: await client.canClaimAllowance(account) });
+  });
+  app.get("/typed-data/allowance-claim", async (c) => {
+    const account = addr.parse(c.req.query("account")) as Address;
+    return json(c, await runTool(client, "prepare_allowance_claim", { account, provider: c.req.query("provider") ?? "universitySso" }));
   });
   app.get("/accounts/:account/identity", async (c) => json(c, await client.identityStatus(addr.parse(c.req.param("account")) as Address)));
 

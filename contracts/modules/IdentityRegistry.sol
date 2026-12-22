@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
+import {HistoryWriter} from "../core/HistoryWriter.sol";
 
 /// @title IdentityRegistry
 /// @notice Binds blockchain accounts to verified identities without putting personal data on chain. A verifier
@@ -10,7 +11,7 @@ import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
 /// reveals nothing, but the person can later prove which identity an account belongs to.
 /// @dev Other modules can require `isVerified` before enrolment or voting. One identity can hold one active account
 /// per provider; binding a new account (lost key) revokes the old one and leaves both on record.
-contract IdentityRegistry is GovernedUpgradeable {
+contract IdentityRegistry is GovernedUpgradeable, HistoryWriter {
     bytes32 public constant VERIFIER_ROLE = keccak256("IDENTITY_VERIFIER_ROLE");
 
     struct Provider {
@@ -33,7 +34,9 @@ contract IdentityRegistry is GovernedUpgradeable {
     mapping(address account => bytes32[]) private _providersOf;
 
     event ProviderSet(bytes32 indexed providerId, string name, bool enabled, uint64 validitySeconds);
-    event IdentityBound(address indexed account, bytes32 indexed providerId, bytes32 indexed identityCommitment, uint64 expiresAt);
+    event IdentityBound(
+        address indexed account, bytes32 indexed providerId, bytes32 indexed identityCommitment, uint64 expiresAt
+    );
     event IdentityRevoked(address indexed account, bytes32 indexed providerId, bytes32 reasonHash);
 
     error ProviderDisabled(bytes32 providerId);
@@ -41,6 +44,10 @@ contract IdentityRegistry is GovernedUpgradeable {
 
     function initialize(address admin) external initializer {
         __Governed_init(admin);
+    }
+
+    function setHistoryIndex(address index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setHistoryIndex(index);
     }
 
     function setProvider(bytes32 providerId, string calldata name, bool enabled, uint64 validitySeconds)
@@ -67,9 +74,11 @@ contract IdentityRegistry is GovernedUpgradeable {
         Binding storage b = _bindings[account][providerId];
         if (b.verifiedAt == 0) _providersOf[account].push(providerId);
         uint64 expiresAt = p.validitySeconds == 0 ? 0 : uint64(block.timestamp) + p.validitySeconds;
-        _bindings[account][providerId] = Binding(providerId, identityCommitment, uint64(block.timestamp), expiresAt, false);
+        _bindings[account][providerId] =
+            Binding(providerId, identityCommitment, uint64(block.timestamp), expiresAt, false);
         accountOfIdentity[identityCommitment] = account;
         emit IdentityBound(account, providerId, identityCommitment, expiresAt);
+        _logHistory(keccak256("identity.bound"), providerId, bytes32(0), _keys1(_accountKey(account)));
     }
 
     function revoke(address account, bytes32 providerId, bytes32 reasonHash) external onlyRole(VERIFIER_ROLE) {
@@ -77,6 +86,7 @@ contract IdentityRegistry is GovernedUpgradeable {
         if (b.verifiedAt == 0) revert NotBound(account, providerId);
         b.revoked = true;
         emit IdentityRevoked(account, providerId, reasonHash);
+        _logHistory(keccak256("identity.revoked"), providerId, reasonHash, _keys1(_accountKey(account)));
     }
 
     function isVerified(address account, bytes32 providerId) public view returns (bool) {

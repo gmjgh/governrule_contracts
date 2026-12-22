@@ -12,6 +12,7 @@ import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/Cont
 import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IHierarchyVotingRules} from "./interfaces/IHierarchyVotingRules.sol";
 import {IHierarchyVotingDelay} from "./interfaces/IHierarchyVotingDelay.sol";
+import {HistoryWriter} from "./core/HistoryWriter.sol";
 
 /// @notice Generic propose / vote / execute engine for hierarchy-aware structures.
 /// @dev Gasless use: a voter can sign a ballot (EIP-712, `castVoteBySig`) that anyone relays, or send any call
@@ -26,7 +27,8 @@ contract HierarchyVoting is
     EIP712Upgradeable,
     NoncesUpgradeable,
     ERC2771ContextUpgradeable,
-    UUPSUpgradeable
+    UUPSUpgradeable,
+    HistoryWriter
 {
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
@@ -134,6 +136,10 @@ contract HierarchyVoting is
 
     receive() external payable {}
 
+    function setHistoryIndex(address index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setHistoryIndex(index);
+    }
+
     function proposalCount() external view returns (uint256) {
         return _nextProposalId - 1;
     }
@@ -146,19 +152,18 @@ contract HierarchyVoting is
         ) {
             revert InvalidProposal();
         }
-        if (
-            !input.rules.validateProposal(
-                IHierarchyVotingRules.ProposalValidation({
-                    proposer: proposer,
-                    structure: input.structure,
-                    contextId: input.contextId,
-                    actionId: input.actionId,
-                    targets: input.targets,
-                    values: input.values,
-                    calldatas: input.calldatas
-                })
-            )
-        ) {
+        if (!input.rules
+                .validateProposal(
+                    IHierarchyVotingRules.ProposalValidation({
+                        proposer: proposer,
+                        structure: input.structure,
+                        contextId: input.contextId,
+                        actionId: input.actionId,
+                        targets: input.targets,
+                        values: input.values,
+                        calldatas: input.calldatas
+                    })
+                )) {
             revert InvalidProposal();
         }
 
@@ -199,6 +204,12 @@ contract HierarchyVoting is
             proposal.snapshotBlock,
             input.description
         );
+        _logHistory(
+            keccak256("proposal.created"),
+            bytes32(proposalId),
+            input.actionId,
+            _keys2(_accountKey(proposer), _unitKey(input.contextId))
+        );
     }
 
     function castVote(uint256 proposalId, uint8 support, string calldata reason) external returns (uint256 weight) {
@@ -214,7 +225,9 @@ contract HierarchyVoting is
         bytes calldata signature
     ) external returns (uint256 weight) {
         bytes32 digest = _hashTypedDataV4(
-            keccak256(abi.encode(BALLOT_TYPEHASH, proposalId, support, voter, _useNonce(voter), keccak256(bytes(reason))))
+            keccak256(
+                abi.encode(BALLOT_TYPEHASH, proposalId, support, voter, _useNonce(voter), keccak256(bytes(reason)))
+            )
         );
         if (!SignatureChecker.isValidSignatureNow(voter, digest, signature)) revert InvalidSignature();
         return _castVote(proposalId, support, voter, reason);
@@ -228,25 +241,13 @@ contract HierarchyVoting is
         if (state(proposalId) != ProposalState.Active) revert ProposalNotActive();
         if (support > ABSTAIN) revert InvalidVote();
         if (hasVoted[proposalId][voter]) revert AlreadyVoted();
-        if (
-            !proposal.rules.canVote(
-                voter,
-                proposal.structure,
-                proposal.contextId,
-                proposal.actionId,
-                proposal.snapshotBlock
-            )
-        ) {
+        if (!proposal.rules
+                .canVote(voter, proposal.structure, proposal.contextId, proposal.actionId, proposal.snapshotBlock)) {
             revert InvalidVote();
         }
 
-        weight = proposal.rules.votingPower(
-            voter,
-            proposal.structure,
-            proposal.contextId,
-            proposal.actionId,
-            proposal.snapshotBlock
-        );
+        weight = proposal.rules
+            .votingPower(voter, proposal.structure, proposal.contextId, proposal.actionId, proposal.snapshotBlock);
         if (weight == 0) revert NoVotingPower();
 
         hasVoted[proposalId][voter] = true;
@@ -259,6 +260,12 @@ contract HierarchyVoting is
         }
 
         emit VoteCast(proposalId, voter, support, weight, reason);
+        _logHistory(
+            keccak256("vote.cast"),
+            bytes32(proposalId),
+            bytes32(uint256(support)),
+            _keys2(_accountKey(voter), _unitKey(proposal.contextId))
+        );
     }
 
     function execute(uint256 proposalId) external payable nonReentrant {
@@ -271,11 +278,15 @@ contract HierarchyVoting is
         ProposalCall[] storage calls = _proposalCalls[proposalId];
         for (uint256 i = 0; i < calls.length; ++i) {
             ProposalCall storage proposalCall = calls[i];
-            (bool success, bytes memory returndata) = proposalCall.target.call{value: proposalCall.value}(proposalCall.data);
+            (bool success, bytes memory returndata) =
+                proposalCall.target.call{value: proposalCall.value}(proposalCall.data);
             if (!success) revert CallFailed(i, returndata);
         }
 
         emit ProposalExecuted(proposalId);
+        _logHistory(
+            keccak256("proposal.executed"), bytes32(proposalId), proposal.actionId, _keys1(_unitKey(proposal.contextId))
+        );
     }
 
     function cancel(uint256 proposalId) external {
@@ -303,8 +314,10 @@ contract HierarchyVoting is
     }
 
     function _votingDelay(ProposeInput calldata input) internal view returns (uint64) {
-        try IHierarchyVotingDelay(address(input.rules)).votingDelay(input.structure, input.contextId, input.actionId)
-        returns (uint64 delay) {
+        try IHierarchyVotingDelay(address(input.rules))
+            .votingDelay(input.structure, input.contextId, input.actionId) returns (
+            uint64 delay
+        ) {
             return delay;
         } catch {
             return 0;
@@ -336,17 +349,18 @@ contract HierarchyVoting is
             calldatas[i] = proposalCall.data;
         }
 
-        return proposal.rules.validateProposal(
-            IHierarchyVotingRules.ProposalValidation({
-                proposer: proposal.proposer,
-                structure: proposal.structure,
-                contextId: proposal.contextId,
-                actionId: proposal.actionId,
-                targets: targets,
-                values: values,
-                calldatas: calldatas
-            })
-        );
+        return proposal.rules
+            .validateProposal(
+                IHierarchyVotingRules.ProposalValidation({
+                    proposer: proposal.proposer,
+                    structure: proposal.structure,
+                    contextId: proposal.contextId,
+                    actionId: proposal.actionId,
+                    targets: targets,
+                    values: values,
+                    calldatas: calldatas
+                })
+            );
     }
 
     function _authorizeUpgrade(address) internal view override {

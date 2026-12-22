@@ -20,7 +20,10 @@ import {
   ValidatorRegistryAbi,
   ERC2771ForwarderAbi,
   IdentityRegistryAbi,
+  HistoryIndexAbi,
+  UCreditTreasuryAbi,
 } from "./abis/index.js";
+import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
 export const ProposalStates = ["Pending", "Active", "Defeated", "Succeeded", "Executed", "Canceled"] as const;
@@ -345,6 +348,65 @@ export class UniversitasClient {
     return { account, verified, bindings };
   }
 
+  // ---------------------------------------------------------------- history (on-chain index, no database)
+
+  /**
+   * A page of history under one key: an account, a unit, a kind such as "vote.cast", or a module address.
+   * Newest first by default. Every entry is chain state, so any node gives the same answer.
+   */
+  async history(by: "account" | "unit" | "kind" | "module", value: string, offset = 0, limit = 20, newestFirst = true) {
+    const fn = { account: "accountKey", unit: "unitKey", kind: "kindKey", module: "moduleKey" }[by];
+    const arg = by === "kind" && !value.startsWith("0x") ? id(value) : value;
+    const key = await this.read<Hex>(this.deployment.history, HistoryIndexAbi, fn, [arg]);
+    const [total, pageResult] = await Promise.all([
+      this.read<bigint>(this.deployment.history, HistoryIndexAbi, "count", [key]),
+      this.read<readonly [readonly bigint[], readonly { module: Address; kind: Hex; ref: Hex; extra: Hex; blockNumber: bigint; timestamp: bigint }[]]>(
+        this.deployment.history,
+        HistoryIndexAbi,
+        "page",
+        [key, BigInt(offset), BigInt(limit), newestFirst],
+      ),
+    ]);
+    const [entryIds, entries] = pageResult;
+    return {
+      by,
+      value,
+      total,
+      offset,
+      entries: entries.map((e, i) => ({ id: entryIds[i], ...e, kindId: e.kind, kind: historyKindLabel(e.kind) })),
+    };
+  }
+
+  // ---------------------------------------------------------------- uCredit treasury
+
+  async treasury() {
+    const t = this.deployment.treasury;
+    const [balance, allowance, totalGranted, totalClaimed, period] = await Promise.all([
+      this.publicClient.getBalance({ address: t }),
+      this.read<readonly [boolean, bigint, bigint, bigint, bigint]>(t, UCreditTreasuryAbi, "allowance"),
+      this.read<bigint>(t, UCreditTreasuryAbi, "totalGranted"),
+      this.read<bigint>(t, UCreditTreasuryAbi, "totalClaimed"),
+      this.read<bigint>(t, UCreditTreasuryAbi, "currentPeriod"),
+    ]);
+    const claimedThisPeriod = await this.read<bigint>(t, UCreditTreasuryAbi, "claimedInPeriod", [period]);
+    const [enabled, amountPerPeriod, budgetPerPeriod, periodSeconds, startsAt] = allowance;
+    return {
+      address: t,
+      balance,
+      totalGranted,
+      totalClaimed,
+      allowance: { enabled, amountPerPeriod, budgetPerPeriod, periodSeconds, startsAt, currentPeriod: period, claimedThisPeriod },
+    };
+  }
+
+  async canClaimAllowance(account: Address, providerId: Hex = University.identityProviders.universitySso) {
+    return this.read<boolean>(this.deployment.treasury, UCreditTreasuryAbi, "canClaim", [account, providerId]);
+  }
+
+  claimAllowanceCalldata(providerId: Hex): Hex {
+    return encodeFunctionData({ abi: UCreditTreasuryAbi, functionName: "claimAllowance", args: [providerId] });
+  }
+
   // ---------------------------------------------------------------- chain contracts
 
   async gasExemption(account: Address) {
@@ -428,6 +490,13 @@ export class UniversitasClient {
     const d = await this.read<readonly [Hex, string, string, bigint, Address, Hex, readonly bigint[]]>(address, abi, "eip712Domain");
     return { name: d[1], version: d[2], chainId: Number(d[3]), verifyingContract: d[4] };
   }
+}
+
+const kindLabels = new Map<string, string>(University.historyKinds.map((k) => [id(k).toLowerCase(), k]));
+
+/** The readable name of a history kind, or the raw id when it is not one of the built-in kinds. */
+export function historyKindLabel(kind: Hex): string {
+  return kindLabels.get(kind.toLowerCase()) ?? kind;
 }
 
 export { hexToString };

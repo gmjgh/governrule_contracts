@@ -93,6 +93,40 @@ suite("api on devnet", () => {
     expect(BigInt((await get("/elections/2")).candidates[1].votes)).toBe(1000n * 10n ** 18n);
   });
 
+  it("lets a verified person claim the monthly uCredit allowance without paying gas", async () => {
+    const { createWalletClient, http, keccak256, toBytes } = await import("viem");
+    const { generatePrivateKey } = await import("viem/accounts");
+    const { IdentityRegistryAbi } = await import("@universitas/sdk");
+    const deployment = (await import("../../../deployments/31337.json", { with: { type: "json" } })).default;
+    const person = privateKeyToAccount(generatePrivateKey()); // a newcomer with zero uCredit
+    const admin = createWalletClient({
+      account: privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"),
+      transport: http(rpc),
+      chain: { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } },
+    });
+    // The deployer holds the verifier role on the devnet; in production this is the API's sign-in flow.
+    await admin.writeContract({
+      address: deployment.identity as `0x${string}`,
+      abi: IdentityRegistryAbi,
+      functionName: "bind",
+      args: [person.address, keccak256(toBytes("identity.university-sso")), keccak256(toBytes(`demo-${person.address}`))],
+    });
+    expect((await get(`/accounts/${person.address}/allowance`)).canClaim).toBe(true);
+    const prepared = await get(`/typed-data/allowance-claim?account=${person.address}`);
+    expect(prepared.kind).toBe("signature_request");
+    const m = prepared.typedData.message;
+    const signature = await person.signTypedData({
+      domain: prepared.typedData.domain, types: prepared.typedData.types, primaryType: "ForwardRequest",
+      message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
+    });
+    const res = await app.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: m, signature }) });
+    expect(res.status).toBe(200);
+    expect((await get(`/accounts/${person.address}/allowance`)).canClaim).toBe(false);
+    const history = await get(`/history/account/${person.address}`);
+    expect(history.entries.map((e: any) => e.kind)).toEqual(["treasury.allowance", "identity.bound"]);
+    expect(BigInt((await get("/treasury")).totalClaimed)).toBeGreaterThanOrEqual(100n * 10n ** 18n);
+  });
+
   it("refuses to relay an invalid signature", async () => {
     const res = await app.request("/relay/ballot", {
       method: "POST",

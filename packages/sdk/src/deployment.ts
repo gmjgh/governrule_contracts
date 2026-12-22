@@ -16,6 +16,8 @@ export const DeploymentSchema = z.object({
   records: address,
   mandates: address,
   identity: address,
+  history: address,
+  treasury: address,
   gasExemptionRegistry: address,
   validatorRegistry: address,
 });

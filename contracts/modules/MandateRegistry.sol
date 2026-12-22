@@ -2,12 +2,13 @@
 pragma solidity ^0.8.26;
 
 import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
+import {HistoryWriter} from "../core/HistoryWriter.sol";
 
 /// @title MandateRegistry
 /// @notice Who holds which office, where and for how long: a rector, a dean, a head of department, a council
 /// chair, a CEO, a board member. Mandates have a start, an end and term limits, and every appointment and early
 /// end stays on record. Other modules can ask `holdsOffice` to decide who may act.
-contract MandateRegistry is GovernedUpgradeable {
+contract MandateRegistry is GovernedUpgradeable, HistoryWriter {
     bytes32 public constant APPOINTER_ROLE = keccak256("APPOINTER_ROLE");
 
     struct Mandate {
@@ -55,6 +56,10 @@ contract MandateRegistry is GovernedUpgradeable {
         _grantRole(APPOINTER_ROLE, admin);
     }
 
+    function setHistoryIndex(address index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setHistoryIndex(index);
+    }
+
     function setOfficeRules(bytes32 unitId, bytes32 officeId, OfficeRules calldata rules)
         external
         onlyRole(DEFAULT_ADMIN_ROLE)
@@ -89,6 +94,9 @@ contract MandateRegistry is GovernedUpgradeable {
         _history[unitId][officeId].push(mandateId);
         termsServed[unitId][officeId][holder] += 1;
         emit Appointed(mandateId, unitId, officeId, holder, startsAt, endsAt, sourceRecordId);
+        _logHistory(
+            keccak256("mandate.appointed"), bytes32(mandateId), officeId, _keys2(_accountKey(holder), _unitKey(unitId))
+        );
     }
 
     function endEarly(uint256 mandateId, bytes32 reasonHash) external onlyRole(APPOINTER_ROLE) {
@@ -96,17 +104,19 @@ contract MandateRegistry is GovernedUpgradeable {
         if (m.holder == address(0)) revert UnknownMandate(mandateId);
         m.endedEarlyAt = uint64(block.timestamp);
         emit EndedEarly(mandateId, reasonHash);
+        _logHistory(
+            keccak256("mandate.ended"),
+            bytes32(mandateId),
+            m.officeId,
+            _keys2(_accountKey(m.holder), _unitKey(m.unitId))
+        );
     }
 
     function holdsOffice(address account, bytes32 unitId, bytes32 officeId) external view returns (bool) {
         return holdsOfficeAt(account, unitId, officeId, uint64(block.timestamp));
     }
 
-    function holdsOfficeAt(address account, bytes32 unitId, bytes32 officeId, uint64 time)
-        public
-        view
-        returns (bool)
-    {
+    function holdsOfficeAt(address account, bytes32 unitId, bytes32 officeId, uint64 time) public view returns (bool) {
         uint256[] storage ids = _history[unitId][officeId];
         for (uint256 i = ids.length; i > 0; --i) {
             Mandate storage m = _mandates[ids[i - 1]];

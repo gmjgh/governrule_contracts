@@ -13,7 +13,7 @@ suite("devnet", () => {
   it("discovers the modules", async () => {
     const modules = await client.modules();
     expect(modules.map((m) => m.kind)).toContain("records");
-    expect(modules).toHaveLength(9);
+    expect(modules).toHaveLength(11);
   });
 
   it("reads the university tree and quota weights", async () => {
@@ -35,6 +35,21 @@ suite("devnet", () => {
     const minutesHash = hashDocument(new TextEncoder().encode("Minutes of the academic council, meeting 1"));
     const proof = await client.verifyDocument(minutesHash);
     expect(proof[0]?.proof?.transactionHash).toMatch(/^0x/);
+  });
+
+  it("pages history from the on-chain index", async () => {
+    const created = await client.history("kind", "election.created");
+    expect(created.total).toBeGreaterThanOrEqual(2n);
+    expect(created.entries[0]?.kind).toBe("election.created");
+    const council = await client.history("unit", University.units.academicCouncil);
+    expect(council.entries.some((e) => e.kind === "record.issued")).toBe(true);
+  });
+
+  it("reads the uCredit treasury", async () => {
+    const t = await client.treasury();
+    expect(t.balance).toBeGreaterThan(0n);
+    expect(t.allowance.enabled).toBe(true);
+    expect(t.allowance.amountPerPeriod).toBe(100n * 10n ** 18n);
   });
 
   it("prepares a ballot without signing it", async () => {

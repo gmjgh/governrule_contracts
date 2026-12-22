@@ -15,6 +15,8 @@ const contracts = {
   GasExemptionRegistry: "GasExemptionRegistry.sol",
   ValidatorRegistry: "ValidatorRegistry.sol",
   ERC2771Forwarder: "ERC2771Forwarder.sol",
+  HistoryIndex: "HistoryIndex.sol",
+  UCreditTreasury: "UCreditTreasury.sol",
 };
 
 const outDir = join(process.cwd(), "packages/sdk/src/abis");

@@ -197,6 +197,19 @@ export const RecordRegistryAbi = [
   },
   {
     "type": "function",
+    "name": "historyIndex",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract HistoryIndex"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "initialize",
     "inputs": [
       {
@@ -396,6 +409,19 @@ export const RecordRegistryAbi = [
   },
   {
     "type": "function",
+    "name": "setHistoryIndex",
+    "inputs": [
+      {
+        "name": "index",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "sign",
     "inputs": [
       {
@@ -462,6 +488,19 @@ export const RecordRegistryAbi = [
     ],
     "outputs": [],
     "stateMutability": "payable"
+  },
+  {
+    "type": "event",
+    "name": "HistoryIndexSet",
+    "inputs": [
+      {
+        "name": "history",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
   },
   {
     "type": "event",

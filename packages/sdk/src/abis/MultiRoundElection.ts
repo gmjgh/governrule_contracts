@@ -554,6 +554,19 @@ export const MultiRoundElectionAbi = [
   },
   {
     "type": "function",
+    "name": "historyIndex",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract HistoryIndex"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "initialize",
     "inputs": [
       {
@@ -649,6 +662,19 @@ export const MultiRoundElectionAbi = [
       },
       {
         "name": "account",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setHistoryIndex",
+    "inputs": [
+      {
+        "name": "index",
         "type": "address",
         "internalType": "address"
       }
@@ -946,6 +972,19 @@ export const MultiRoundElectionAbi = [
         "type": "uint8",
         "indexed": false,
         "internalType": "enum MultiRoundElection.FailReason"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HistoryIndexSet",
+    "inputs": [
+      {
+        "name": "history",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
       }
     ],
     "anonymous": false
