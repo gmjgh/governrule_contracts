@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { z } from "zod";
 import type { Address, Hex } from "viem";
 import { UniversitasClient, toJson, tools, toolJsonSchema, runTool, EncryptedElectionAbi } from "@universitas/sdk";
-import { decodeFunctionData } from "viem";
+import { decodeFunctionData, toFunctionSelector } from "viem";
 import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, initStark } from "@universitas/pqballot";
 import type { Config } from "./config.js";
 import { Relayer } from "./relayer.js";
@@ -35,8 +35,32 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     offset: z.coerce.number().int().min(0).default(0).parse(q.offset),
     limit: z.coerce.number().int().min(1).max(100).default(20).parse(q.limit),
   });
+  const hasKey = (key: string | undefined) => Boolean(key && config.apiKeys.includes(key));
+  // Fixed-window counters in memory: enough to stop one signer or client from draining the relayer or the chat.
+  const windows = new Map<string, { start: number; count: number }>();
+  const allow = (bucket: string, perMinute: number) => {
+    const now = Date.now();
+    const w = windows.get(bucket);
+    if (!w || now - w.start > 60_000) {
+      windows.set(bucket, { start: now, count: 1 });
+      if (windows.size > 100_000) windows.clear();
+      return true;
+    }
+    w.count += 1;
+    return w.count <= perMinute;
+  };
+  const clientOf = (c: { req: { header: (n: string) => string | undefined } }) => c.req.header("x-forwarded-for")?.split(",")[0].trim() || "local";
+  /** Refusal reason, or null when the relayer may pay for this signer. */
+  const relayRefusal = async (signer: Address, key: string | undefined, gas: bigint): Promise<string | null> => {
+    if (gas > config.RELAY_MAX_GAS) return `a relayed request may ask for at most ${config.RELAY_MAX_GAS} gas`;
+    if (hasKey(key)) return null;
+    if (!allow(`relay:${signer.toLowerCase()}`, config.RELAY_PER_MINUTE)) return "too many relayed requests from this account; try again in a minute";
+    if (config.RELAY_POLICY === "open") return null;
+    const status = await client.identityStatus(signer);
+    return status.verified ? null : "the relayer pays only for verified accounts: sign in first";
+  };
   const requireKey = (key: string | undefined) => {
-    if (config.apiKeys.length > 0 && (!key || !config.apiKeys.includes(key))) throw new Error("unauthorised: missing or wrong x-api-key");
+    if (config.apiKeys.length > 0 && !hasKey(key)) throw new Error("unauthorised: missing or wrong x-api-key");
   };
 
   app.get("/openapi.json", (c) => c.json(openApi));
@@ -112,13 +136,13 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
 
   // ---------------------------------------------------------------- relayer (gasless for the voter)
   app.post("/relay/ballot", async (c) => {
-    requireKey(c.req.header("x-api-key"));
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
     const b = z.object({ proposalId: z.coerce.bigint(), support: z.number().int().min(0).max(2), voter: addr, reason: z.string().default(""), signature: sig }).parse(await c.req.json());
+    const refusal = await relayRefusal(b.voter as Address, c.req.header("x-api-key"), 0n);
+    if (refusal) return c.json({ error: refusal }, refusal.startsWith("too many") ? 429 : 403);
     return json(c, await relayer.relayBallot({ ...b, voter: b.voter as Address, signature: b.signature as Hex }));
   });
   app.post("/relay/forward", async (c) => {
-    requireKey(c.req.header("x-api-key"));
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
     const b = z
       .object({
@@ -126,6 +150,8 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
         signature: sig,
       })
       .parse(await c.req.json());
+    const refusal = await relayRefusal(b.request.from as Address, c.req.header("x-api-key"), BigInt(b.request.gas));
+    if (refusal) return c.json({ error: refusal }, refusal.startsWith("too many") ? 429 : 403);
     const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury, client.deployment.encryptedElections].map((t) => t.toLowerCase());
     if (!allowedTargets.includes(b.request.to.toLowerCase())) {
       return c.json({ error: "the relayer only forwards calls to the voting, election, encrypted election and treasury modules" }, 400);
@@ -147,7 +173,8 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     try {
       call = decodeFunctionData({ abi: EncryptedElectionAbi, data });
     } catch {
-      return null; // not a call the proof check is about; the contract decides
+      // fail closed for anything that claims to be a ballot
+      return data.slice(0, 10).toLowerCase() === toFunctionSelector("castBallot(uint256,bytes,bytes)") ? "malformed castBallot call" : null;
     }
     if (call.functionName !== "castBallot") return null;
     const [electionId, ballotHex, proofHex] = call.args as readonly [bigint, Hex, Hex];
@@ -185,9 +212,16 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return auth;
   };
   app.get("/auth/nonce", (c) => c.json({ nonce: needAuth().nonce(), chainId: client.deployment.chainId, domain: new URL(config.PUBLIC_URL).host }));
-  app.get("/auth/oidc/start", async (c) => c.redirect(await needAuth().oidcStart()));
+  app.get("/auth/oidc/start", async (c) => {
+    const { url, browser } = await needAuth().oidcStart();
+    const secure = config.PUBLIC_URL.startsWith("https:") ? "; Secure" : "";
+    c.header("set-cookie", `uv_oidc=${browser}; Path=/auth/oidc; HttpOnly; SameSite=Lax; Max-Age=600${secure}`);
+    return c.redirect(url);
+  });
   app.get("/auth/oidc/callback", async (c) => {
-    const ticket = await needAuth().oidcCallback(z.string().parse(c.req.query("code")), z.string().parse(c.req.query("state")));
+    const cookie = /(?:^|;\s*)uv_oidc=([A-Za-z0-9_-]+)/.exec(c.req.header("cookie") ?? "")?.[1];
+    const ticket = await needAuth().oidcCallback(z.string().parse(c.req.query("code")), z.string().parse(c.req.query("state")), cookie);
+    c.header("set-cookie", "uv_oidc=; Path=/auth/oidc; HttpOnly; SameSite=Lax; Max-Age=0");
     return c.redirect(`${config.WEB_URL}/#ticket=${ticket}`);
   });
   app.post("/auth/email/start", async (c) => {
@@ -283,6 +317,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.post("/tools/:name", async (c) => json(c, await runTool(client, c.req.param("name"), await c.req.json().catch(() => ({})))));
 
   app.post("/chat", async (c) => {
+    if (!hasKey(c.req.header("x-api-key")) && !allow(`chat:${clientOf(c)}`, config.CHAT_PER_MINUTE)) {
+      return c.json({ error: "too many chat requests; try again in a minute" }, 429);
+    }
     if (!config.LLM_PROVIDER || !config.LLM_MODEL) return c.json({ error: "chat not configured: set LLM_PROVIDER and LLM_MODEL" }, 503);
     const b = z
       .object({ messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() })).min(1), account: addr.optional() })

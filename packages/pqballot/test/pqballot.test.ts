@@ -64,7 +64,7 @@ describe("crypto agility", () => {
   it("every scheme has a stable id and parameter hash for the on-chain registry", () => {
     const listed = listSchemes();
     expect(listed.map((s) => s.id)).toContain("lwe-regev-v1:n4096-q100");
-    expect(listed.map((s) => s.id)).toContain("hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n2048-q54)");
+    expect(listed.map((s) => s.id)).toContain("hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n4096-goldilocks)");
     expect(paramsHash(schemes.n4096)).toBe(paramsHash(getScheme("lwe-regev-v1:n4096-q100")));
     expect(paramsHash(schemes.n4096)).not.toBe(paramsHash(schemes.n2048));
   });
@@ -97,7 +97,7 @@ describe("on-chain registry", () => {
   it("the deploy script registers the parameter hashes this library computes", async () => {
     const { readFileSync } = await import("node:fs");
     const script = readFileSync(new URL("../../../script/DeployUniversity.s.sol", import.meta.url), "utf8");
-    for (const scheme of [schemes.n4096, hybridSchemes.n4096n2048, schemes.n4096goldilocks, schemes.dev, hybridSchemes.dev, schemes.devGoldilocks]) {
+    for (const scheme of [schemes.n4096, hybridSchemes.n4096pair, schemes.n4096goldilocks, schemes.dev, hybridSchemes.dev, schemes.devGoldilocks]) {
       const at = script.indexOf(`"${scheme.id}"`);
       expect(at, scheme.id).toBeGreaterThan(0);
       expect(script.slice(at, at + 200)).toContain(paramsHash(scheme));

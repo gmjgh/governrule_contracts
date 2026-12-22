@@ -6,6 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
+import { normaliseEmail } from "../src/auth.js";
 
 const rpc = process.env.DEVNET_RPC;
 const suite = rpc ? describe : describe.skip;
@@ -51,6 +52,8 @@ suite("sign-in and identity binding", () => {
     expect((await post("/auth/email/start", { email: "student@university.example" })).status).toBe(200);
     const token = new URL(sent[0]).searchParams.get("email_token")!;
     const { ticket } = (await (await post("/auth/email/verify", { token })).json()) as { ticket: string };
+    // the email link works once
+    expect((await post("/auth/email/verify", { token })).status).toBe(500);
 
     const wallet = privateKeyToAccount("0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6");
     const { nonce, chainId, domain } = (await (await app.request("/auth/nonce")).json()) as any;
@@ -69,6 +72,14 @@ suite("sign-in and identity binding", () => {
     const other = privateKeyToAccount("0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97");
     const bad = await post("/auth/bind", { ticket, message, signature: await other.signMessage({ message }) });
     expect(bad.status).toBe(500);
+    // and the ticket itself is used up, even with a fresh, valid signature
+    const again = await (await app.request("/auth/nonce")).json() as any;
+    const m2 = createSiweMessage({ address: wallet.address, chainId, domain, nonce: again.nonce, uri: "http://localhost:8787", version: "1" });
+    expect((await post("/auth/bind", { ticket, message: m2, signature: await wallet.signMessage({ message: m2 }) })).status).toBe(500);
+  });
+
+  it("normalises email addresses so plus-addressing gives no second identity", () => {
+    expect(normaliseEmail("Student+Two@University.Example")).toBe("student@university.example");
   });
 
   it("university SSO through OpenID Connect with PKCE", async () => {
@@ -83,7 +94,11 @@ suite("sign-in and identity binding", () => {
     const authorize = new URL(start.headers.get("location")!);
     expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
     idp.setNonce(authorize.searchParams.get("nonce")!);
-    const cb = await app.request(`/auth/oidc/callback?code=abc&state=${encodeURIComponent(authorize.searchParams.get("state")!)}`);
+    const callback = `/auth/oidc/callback?code=abc&state=${encodeURIComponent(authorize.searchParams.get("state")!)}`;
+    // without the cookie set by /auth/oidc/start (another browser) the state is refused
+    expect((await app.request(callback)).status).toBe(500);
+    const cookie = start.headers.get("set-cookie")!.split(";")[0];
+    const cb = await app.request(callback, { headers: { cookie } });
     expect(cb.status).toBe(302);
     expect(cb.headers.get("location")).toContain("#ticket=");
     idp.server.close();

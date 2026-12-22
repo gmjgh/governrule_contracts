@@ -22,14 +22,14 @@ describe("trustee shares decrypt once", () => {
 });
 
 describe("flooding noise", () => {
-  it("is a Gaussian with sigma 2^(bits-2), cut at 2^bits", () => {
+  it("is a Gaussian with sigma 2^(bits-3), cut at 2^bits", () => {
     const v = sampleFlood(20_000, 40).map(Number);
     const mean = v.reduce((a, b) => a + b, 0) / v.length;
     const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
-    expect(Math.abs(mean)).toBeLessThan(2 ** 38 * 0.05);
-    expect(Math.abs(sd / 2 ** 38 - 1)).toBeLessThan(0.05);
+    expect(Math.abs(mean)).toBeLessThan(2 ** 37 * 0.05);
+    expect(Math.abs(sd / 2 ** 37 - 1)).toBeLessThan(0.05);
     expect(v.every((x) => Math.abs(x) <= 2 ** 40)).toBe(true);
     const small = sampleFlood(5000, 10).map(Number);
-    expect(Math.abs(Math.sqrt(small.reduce((a, b) => a + b * b, 0) / small.length) / 256 - 1)).toBeLessThan(0.06);
+    expect(Math.abs(Math.sqrt(small.reduce((a, b) => a + b * b, 0) / small.length) / 128 - 1)).toBeLessThan(0.06);
   });
 });

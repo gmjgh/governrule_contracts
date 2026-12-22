@@ -289,7 +289,7 @@ pub fn encrypt(p: &Params, pk: &PublicKey, m: &[u128], random: &[u8]) -> Vec<u8>
 /// acc + w * ct, with acc empty for the first ballot. w < 2^20 keeps every product below 2^127.
 pub fn tally_add(p: &Params, acc: Option<&[u8]>, ct: &[u8], w: u128) -> Vec<u8> {
     let (c1, c2) = decode_ciphertext(ct, p);
-    let scale = |v: &u128| (v * w) % p.q;
+    let scale = |v: &u128| v.checked_mul(w).expect("weight too large for this modulus") % p.q;
     let (mut a1, mut a2): (Vec<u128>, Vec<u128>) = match acc {
         None => (vec![0; c1.len()], vec![0; c2.len()]),
         Some(bytes) => decode_ciphertext(bytes, p),
@@ -307,7 +307,7 @@ pub fn partial_random_len(_slots: usize) -> usize {
     32
 }
 
-/// Rounded Gaussian with sigma = 2^(bound_bits - 2), cut at |f| <= 2^bound_bits, as `sampleFlood` in math.ts.
+/// Rounded Gaussian with sigma = 2^(bound_bits - 3), cut at |f| <= 2^bound_bits (8 sigma), as `sampleFlood` in math.ts.
 /// Returns the value mod q. Randomness is SHAKE128 of a 32-byte seed from the caller.
 pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec<u128> {
     let mut h = Shake128::default();
@@ -319,7 +319,7 @@ pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec
         xof.read(&mut b);
         ((u64::from_le_bytes(b) >> 11) as f64 + 1.0) / (1u64 << 53) as f64
     };
-    let s = bound_bits as i32 - 2;
+    let s = bound_bits as i32 - 3;
     let bound: i128 = 1i128 << bound_bits;
     let mut out = Vec::with_capacity(count);
     while out.len() < count {
@@ -508,7 +508,7 @@ mod flood_tests {
         let signed: Vec<f64> = samples.iter().map(|&v| if v > q / 2 { -((q - v) as f64) } else { v as f64 }).collect();
         let mean = signed.iter().sum::<f64>() / signed.len() as f64;
         let sd = (signed.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / signed.len() as f64).sqrt();
-        let sigma = (1u64 << 38) as f64;
+        let sigma = (1u64 << 37) as f64;
         assert!(mean.abs() < sigma * 0.05, "mean {mean}");
         assert!((sd / sigma - 1.0).abs() < 0.05, "sd {sd} vs sigma {sigma}");
         assert!(signed.iter().all(|x| x.abs() <= (1u64 << 40) as f64));

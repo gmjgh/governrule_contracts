@@ -27,7 +27,7 @@ contract MockBallotPrecompile {
 
 contract EncryptedElectionTest is UniversityFixture {
     string internal constant SCHEME = "lwe-regev-v1:n4096-q100";
-    string internal constant HYBRID = "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n2048-q54)";
+    string internal constant HYBRID = "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n4096-goldilocks)";
     EncryptedElection internal elections;
     CryptoSchemeRegistry internal registry;
     address internal t1 = makeAddr("trustee-commission");
@@ -345,6 +345,14 @@ contract EncryptedElectionTest is UniversityFixture {
         vm.prank(admin);
         elections.cancel(id, bytes32(0));
         assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Canceled));
+    }
+
+    function test_reVotesAreLimited() public {
+        uint256 id = _create(schemeId);
+        for (uint256 i = 0; i < elections.MAX_BALLOTS_PER_VOTER(); ++i) _vote(id, a1, abi.encodePacked("ct", i));
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.TooManyBallots.selector);
+        elections.castBallot(id, _envelope(SCHEME, "one too many"), "");
     }
 
     function test_ballotCiphertextParser() public view {

@@ -1,7 +1,7 @@
 // End to end on the devnet: trustees make keys, voters cast post-quantum encrypted ballots through the relayer,
 // anyone computes the encrypted sum from the chain, trustees decrypt and agree on the result.
 // Skipped when DEVNET_RPC is not set. Uses the insecure dev scheme for speed; the flow is the same for n4096.
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University } from "@universitas/sdk";
@@ -30,7 +30,7 @@ const VOTERS = [
 const SCHEME = "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)";
 
 suite("post-quantum encrypted election on devnet", () => {
-  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
   const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
   const chain = { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } };
   const pub = createPublicClient({ chain, transport: http(rpc ?? "http://127.0.0.1:8545") }); // not used when skipped
@@ -42,6 +42,15 @@ suite("post-quantum encrypted election on devnet", () => {
   };
   const rpcCall = (method: string, params: unknown[] = []) =>
     fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+
+  // these tests move the chain clock by days: put the chain back afterwards so other test files see it unchanged
+  let snapshot: string;
+  beforeAll(async () => {
+    snapshot = ((await (await rpcCall("evm_snapshot")).json()) as any).result;
+  });
+  afterAll(async () => {
+    await rpcCall("evm_revert", [snapshot]);
+  });
 
   const runElection = async (SCHEME: string, proven: boolean) => {
     const scheme = getScheme(SCHEME);

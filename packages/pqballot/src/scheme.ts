@@ -62,7 +62,7 @@ export class LweScheme implements BallotScheme {
   }
   describe() {
     const { n, q, t, etaS, etaE, floodBits, insecure } = this.params;
-    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, flood: "gaussian-sigma-2^(floodBits-2)-cut-4sigma", insecure: Boolean(insecure) };
+    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, flood: "gaussian-sigma-2^(floodBits-3)-cut-8sigma", insecure: Boolean(insecure) };
   }
   newSetup() {
     return lwe.newSeed();
@@ -198,7 +198,8 @@ export const LWE_PARAMS = {
   dev: { name: "dev-n128", n: 128, q: 2305843009211596801n /* 2^61 - 2^21 + 1 */, t: T, etaS: 1, etaE: 2, floodBits: 30, insecure: true, note: "Test parameters, no security." },
   /**
    * n = 2048, log q = 54: about 128-bit classical security for small secrets according to the Homomorphic
-   * Encryption Standard tables, slightly less against quantum attacks. Noise flooding has only a few bits of slack.
+   * Encryption Standard tables, slightly less against quantum attacks. Not for real elections: the flooding noise is
+   * no larger than the tally noise, so it hides little of a trustee's share. Kept for benchmarks.
    */
   n2048: {
     name: "n2048-q54",
@@ -208,12 +209,13 @@ export const LWE_PARAMS = {
     etaS: 1,
     etaE: 21,
     floodBits: 26,
-    note: "Candidate. Flooding leaves only a few bits of statistical hiding over the tally noise; confirm security with the lattice estimator.",
+    insecure: true,
+    note: "Benchmarks only: no flooding margin over the tally noise.",
   },
   /**
    * n = 4096 over the Goldilocks prime 2^64 - 2^32 + 1, the field of the ballot proofs, so ballots of this scheme
    * can carry a zero-knowledge validity proof. log q = 64 is well inside the HE Standard's 128-bit bound for n = 4096;
-   * flooding has about 15 bits of slack over the tally noise.
+   * the flooding sigma (2^37) is about 2^12 times the tally noise of a typical electorate (spec, section 13.5).
    */
   n4096goldilocks: {
     name: "n4096-goldilocks",
@@ -268,8 +270,11 @@ export const schemes = {
 export const hybridSchemes = {
   /** Two independent dev keys: for testing the hybrid path only. */
   dev: registerScheme(new HybridScheme(schemes.dev, new LweScheme({ ...LWE_PARAMS.dev, name: "dev-n96", n: 96 }))),
-  /** The candidate production default: votes split across two independent LWE instances. */
-  n4096n2048: registerScheme(new HybridScheme(schemes.n4096, schemes.n2048)),
+  /**
+   * The candidate production default for elections without proofs: votes split across two independent LWE
+   * instances, both at n = 4096 so that each keeps a real flooding margin.
+   */
+  n4096pair: registerScheme(new HybridScheme(schemes.n4096, schemes.n4096goldilocks)),
 };
 
 // ---------------------------------------------------------------- envelopes

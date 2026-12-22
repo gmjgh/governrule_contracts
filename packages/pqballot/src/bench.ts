@@ -7,7 +7,7 @@ import { castBallot, decryptResult, encryptedSum, getScheme, hybridSchemes, init
 const short: Record<string, BallotScheme> = {
   n2048: schemes.n2048,
   n4096: schemes.n4096,
-  hybrid: hybridSchemes.n4096n2048,
+  hybrid: hybridSchemes.n4096pair,
   dev: schemes.dev,
 };
 
@@ -60,7 +60,7 @@ const args = process.argv.slice(2);
 const useWasm = args.includes("--wasm");
 if (useWasm) await initWasm();
 const wanted = args.filter((a) => a !== "--wasm");
-const list = wanted.length ? wanted.map((w) => short[w] ?? getScheme(w)) : [schemes.n2048, schemes.n4096, hybridSchemes.n4096n2048];
+const list = wanted.length ? wanted.map((w) => short[w] ?? getScheme(w)) : [schemes.n2048, schemes.n4096, hybridSchemes.n4096pair];
 const rows = list.map((s) => {
   const r = run(s);
   console.log(JSON.stringify(r));

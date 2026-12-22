@@ -44,13 +44,14 @@ export function sampleCbd(count: number, eta: number): Int32Array {
 }
 
 /**
- * Noise for flooding partial decryptions: a rounded Gaussian with sigma = 2^(boundBits - 2), cut at |f| <= 2^boundBits
- * (four sigma). A Gaussian, not a uniform distribution, because the Rényi-divergence argument for the protocol's
- * small flooding margin is stated for Gaussian flooding (docs/encrypted-ballot-spec.md, section 13.5).
+ * Noise for flooding partial decryptions: a rounded Gaussian with sigma = 2^(boundBits - 3), cut at |f| <= 2^boundBits
+ * (eight sigma, so the cut changes the distribution by less than 2^-49 per value). A Gaussian, not a uniform
+ * distribution, because the Rényi-divergence argument for the protocol's small flooding margin is stated for
+ * Gaussian flooding (docs/encrypted-ballot-spec.md, section 13.5).
  * The Gaussian comes from Box-Muller in double precision; below 2^30 * sigma-units it is filled with uniform bits.
  */
 export function sampleFlood(count: number, boundBits: number): bigint[] {
-  const s = boundBits - 2;
+  const s = boundBits - 3;
   const bound = 1n << BigInt(boundBits);
   const out: bigint[] = [];
   const unit = () => {

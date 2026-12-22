@@ -11,7 +11,8 @@ import { IdentityRegistryAbi, University, universitasChain, type UniversitasClie
  *     The API answers with a short-lived signed "identity ticket".
  *  2. The person signs a Sign-In with Ethereum message with their wallet. The API checks both and records on chain
  *     that this account belongs to a verified identity, storing only a salted commitment (no personal data).
- * All state travels in signed or encrypted tokens, so nothing is kept on the server.
+ * All state travels in signed or encrypted tokens. The only thing kept in memory is the list of tokens already used,
+ * so that a ticket, an email link or a sign-in nonce works once (several API instances would need to share it).
  */
 
 export type ProviderName = "university-sso" | "email" | "diia";
@@ -31,8 +32,27 @@ const PROVIDER_IDS: Record<ProviderName, Hex> = {
   diia: University.identityProviders.diia,
 };
 
+/** Remembers single-use tokens until they expire. */
+class SpentTokens {
+  private readonly spent = new Map<string, number>(); // id -> expiry (ms)
+  use(id: string, expiresAtMs: number) {
+    const now = Date.now();
+    if (this.spent.size > 50_000) for (const [k, exp] of this.spent) if (exp < now) this.spent.delete(k);
+    if (this.spent.has(id)) throw new Error("this sign-in link or ticket was already used");
+    this.spent.set(id, expiresAtMs);
+  }
+}
+
+/** One person, one address: lower case, and a "+tag" in the local part is dropped. */
+export function normaliseEmail(email: string) {
+  const [local, domain] = email.trim().toLowerCase().split("@");
+  if (!local || !domain) throw new Error("not an email address");
+  return `${local.split("+")[0]}@${domain}`;
+}
+
 export class Auth {
   private readonly key: Uint8Array;
+  private readonly spent = new SpentTokens();
   private discovery?: { authorization_endpoint: string; token_endpoint: string; jwks_uri: string; issuer: string };
 
   constructor(private readonly config: AuthConfig, private readonly client: UniversitasClient, private readonly rpcUrl: string) {
@@ -43,11 +63,12 @@ export class Auth {
   // ---------------------------------------------------------------- tickets and nonces
 
   async issueTicket(provider: ProviderName, subject: string) {
-    return new SignJWT({ provider, subject }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("15m").setAudience("identity-ticket").sign(this.key);
+    return new SignJWT({ provider, subject }).setProtectedHeader({ alg: "HS256" }).setJti(randomBytes(16).toString("hex")).setIssuedAt().setExpirationTime("15m").setAudience("identity-ticket").sign(this.key);
   }
 
-  async readTicket(ticket: string): Promise<{ provider: ProviderName; subject: string }> {
+  async readTicket(ticket: string, consume = false): Promise<{ provider: ProviderName; subject: string }> {
     const { payload } = await jwtVerify(ticket, this.key, { audience: "identity-ticket" });
+    if (consume) this.spent.use(`ticket:${payload.jti}`, (payload.exp ?? 0) * 1000);
     return { provider: payload.provider as ProviderName, subject: payload.subject as string };
   }
 
@@ -62,6 +83,7 @@ export class Auth {
     if (this.mac(body).slice(0, 16) !== nonce.slice(-16)) throw new Error("bad nonce");
     const issued = parseInt(body.slice(16), 16);
     if (Date.now() / 1000 - issued > 600) throw new Error("nonce expired");
+    this.spent.use(`nonce:${nonce}`, (issued + 600) * 1000);
   }
 
   private mac(value: string) {
@@ -79,12 +101,17 @@ export class Auth {
     return { oidc: this.config.oidc, meta: this.discovery! };
   }
 
-  /** Authorisation URL with PKCE. The verifier and nonce travel encrypted in `state`. */
+  /**
+   * Authorisation URL with PKCE. The verifier and nonce travel encrypted in `state`, together with the hash of a
+   * random browser value that the caller sets as a cookie: the callback accepts the state only from that browser,
+   * which stops someone from signing a victim in to the attacker's own identity (login CSRF).
+   */
   async oidcStart() {
     const { oidc, meta } = await this.oidcMeta();
     const verifier = randomBytes(32).toString("base64url");
     const nonce = randomBytes(16).toString("base64url");
-    const state = await new EncryptJWT({ verifier, nonce }).setProtectedHeader({ alg: "dir", enc: "A256GCM" }).setExpirationTime("10m").encrypt(this.key);
+    const browser = randomBytes(24).toString("base64url");
+    const state = await new EncryptJWT({ verifier, nonce, browser: this.mac(`browser|${browser}`) }).setProtectedHeader({ alg: "dir", enc: "A256GCM" }).setJti(randomBytes(12).toString("hex")).setExpirationTime("10m").encrypt(this.key);
     const url = new URL(meta.authorization_endpoint);
     url.search = new URLSearchParams({
       response_type: "code",
@@ -96,12 +123,14 @@ export class Auth {
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
     }).toString();
-    return url.toString();
+    return { url: url.toString(), browser };
   }
 
-  async oidcCallback(code: string, state: string) {
+  async oidcCallback(code: string, state: string, browser: string | undefined) {
     const { oidc, meta } = await this.oidcMeta();
     const { payload: st } = await jwtDecrypt(state, this.key);
+    if (!browser || st.browser !== this.mac(`browser|${browser}`)) throw new Error("sign-in was started in another browser");
+    this.spent.use(`state:${st.jti}`, (st.exp ?? 0) * 1000);
     const res = await fetch(meta.token_endpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -125,15 +154,17 @@ export class Auth {
 
   async emailStart(email: string) {
     if (!this.config.email) throw new Error("email sign-in is not configured (SMTP_URL, EMAIL_DOMAINS)");
-    const domain = email.split("@")[1]?.toLowerCase();
-    if (!domain || !this.config.email.allowedDomains.includes(domain)) throw new Error("this email domain is not allowed");
-    const token = await new SignJWT({ email: email.toLowerCase() }).setProtectedHeader({ alg: "HS256" }).setExpirationTime("15m").setAudience("email-link").sign(this.key);
+    const normal = normaliseEmail(email);
+    const domain = normal.split("@")[1];
+    if (!this.config.email.allowedDomains.includes(domain)) throw new Error("this email domain is not allowed");
+    const token = await new SignJWT({ email: normal }).setProtectedHeader({ alg: "HS256" }).setJti(randomBytes(16).toString("hex")).setExpirationTime("15m").setAudience("email-link").sign(this.key);
     await this.config.email.send(email, `${this.config.webUrl}/?email_token=${token}`);
   }
 
   async emailVerify(token: string) {
     const { payload } = await jwtVerify(token, this.key, { audience: "email-link" });
-    return this.issueTicket("email", payload.email as string);
+    this.spent.use(`email:${payload.jti}`, (payload.exp ?? 0) * 1000);
+    return this.issueTicket("email", normaliseEmail(payload.email as string));
   }
 
   // ---------------------------------------------------------------- Diia
@@ -155,7 +186,6 @@ export class Auth {
 
   async bind(input: { ticket: string; message: string; signature: Hex }) {
     if (!this.config.verifierPrivateKey) throw new Error("identity verifier key not configured (VERIFIER_PRIVATE_KEY)");
-    const { provider, subject } = await this.readTicket(input.ticket);
     const siwe = parseSiweMessage(input.message);
     const host = new URL(this.config.publicUrl).host;
     if (!siwe.nonce || !siwe.address) throw new Error("malformed sign-in message");
@@ -164,6 +194,8 @@ export class Auth {
     if (siwe.chainId !== this.client.deployment.chainId) throw new Error("wrong chain in sign-in message");
     const ok = await this.client.publicClient.verifySiweMessage({ message: input.message, signature: input.signature, domain: host });
     if (!ok) throw new Error("wallet signature does not match");
+    // only now, with a valid wallet signature, use up the ticket (a bad attempt must not burn it)
+    const { provider, subject } = await this.readTicket(input.ticket, true);
 
     const account = siwe.address as Address;
     const wallet = createWalletClient({

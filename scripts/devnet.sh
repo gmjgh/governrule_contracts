@@ -14,9 +14,9 @@ ANVIL_PID=$!
 trap 'kill $ANVIL_PID 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break; sleep 0.2; done
 
-forge script script/DeployUniversity.s.sol --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 --private-key "$ADMIN_KEY" >/dev/null
-forge script script/SeedDemo.s.sol --sig "people()" --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 >/dev/null
-forge script script/SeedDemo.s.sol --sig "activity()" --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 >/dev/null
+forge script --offline script/DeployUniversity.s.sol --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 --private-key "$ADMIN_KEY" >/dev/null
+forge script --offline script/SeedDemo.s.sol --sig "people()" --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 >/dev/null
+forge script --offline script/SeedDemo.s.sol --sig "activity()" --rpc-url "$RPC" --broadcast --gas-estimate-multiplier 200 >/dev/null
 echo "devnet ready at $RPC, deployment in deployments/31337.json"
 
 if [[ "${1:-}" == "--keep" ]]; then wait $ANVIL_PID; fi

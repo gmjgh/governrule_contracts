@@ -96,7 +96,8 @@ export class WasmLwe {
   }
 
   tallyAdd(p: LweParams, acc: Uint8Array | null, ct: Uint8Array, weight: bigint): Uint8Array {
-    if (weight >= 1n << 32n) throw new Error("weight too large for the WebAssembly tally");
+    // the Rust tally multiplies in u128: weight * (q - 1) must not overflow for q up to 2^107
+    if (weight < 0n || weight > 1n << 20n) throw new Error("weight must be between 0 and 2^20 (one election's points)");
     return this.mem.call([paramsBytes(p), acc ?? new Uint8Array(0), ct], ([[pp], [ap, al], [cp, cl]]) =>
       this.x.wasm_tally_add(pp, ap, acc ? al : 0, cp, cl, Number(weight)),
     );

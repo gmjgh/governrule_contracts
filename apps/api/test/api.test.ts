@@ -12,7 +12,7 @@ const RELAYER = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab3
 const COUNCIL_MEMBER = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 
 suite("api on devnet", () => {
-  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
   const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
 
   it("serves health and OpenAPI", async () => {
@@ -94,7 +94,7 @@ suite("api on devnet", () => {
   });
 
   it("lets a verified person claim the monthly uCredit allowance without paying gas", async () => {
-    const { createWalletClient, http, keccak256, toBytes } = await import("viem");
+    const { createPublicClient, createWalletClient, http, keccak256, toBytes } = await import("viem");
     const { generatePrivateKey } = await import("viem/accounts");
     const { IdentityRegistryAbi } = await import("@universitas/sdk");
     const deployment = (await import("../../../deployments/31337.json", { with: { type: "json" } })).default;
@@ -105,12 +105,13 @@ suite("api on devnet", () => {
       chain: { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } },
     });
     // The deployer holds the verifier role on the devnet; in production this is the API's sign-in flow.
-    await admin.writeContract({
+    const bound = await admin.writeContract({
       address: deployment.identity as `0x${string}`,
       abi: IdentityRegistryAbi,
       functionName: "bind",
       args: [person.address, keccak256(toBytes("identity.university-sso")), keccak256(toBytes(`demo-${person.address}`))],
     });
+    expect((await createPublicClient({ transport: http(rpc) }).waitForTransactionReceipt({ hash: bound })).status).toBe("success");
     expect((await get(`/accounts/${person.address}/allowance`)).canClaim).toBe(true);
     const prepared = await get(`/typed-data/allowance-claim?account=${person.address}`);
     expect(prepared.kind).toBe("signature_request");
@@ -154,6 +155,14 @@ suite("api on devnet", () => {
       body: JSON.stringify({ proposalId: "1", support: 1, voter: COUNCIL_MEMBER.address, reason: "", signature: "0x" + "11".repeat(65) }),
     });
     expect(res.status).toBe(500);
+  });
+
+  it("pays gas only for verified accounts unless the relay is open", async () => {
+    const strict = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
+    const request = { from: "0x000000000000000000000000000000000000dEaD", to: "0x0000000000000000000000000000000000000001", value: "0", gas: "100000", deadline: "0", data: "0x00" };
+    const res = await strict.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request, signature: `0x${"11".repeat(65)}` }) });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as any).error).toMatch(/verified accounts/);
   });
 
   it("runs shared tools", async () => {

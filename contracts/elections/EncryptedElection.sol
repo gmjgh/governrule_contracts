@@ -89,6 +89,12 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// The public key as BlobStore chunks, needed on chain only when the election has a verifier.
     mapping(uint256 electionId => address[]) private _publicKeyChunks;
     mapping(uint256 electionId => bool) public publicKeyStored;
+    mapping(uint256 electionId => mapping(address voter => uint256)) public ballotsCastBy;
+
+    /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
+    uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
+    /// Points must fit the plaintext modulus t = 2^20 of the ballot schemes.
+    uint32 public constant MAX_PRECISION = 1 << 20;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -135,6 +141,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error PublicKeyAlreadyStored();
     error NotOrganiserOrTrustee();
     error CancelTooLate();
+    error TooManyBallots();
     error InvalidTotals();
     error WrongPublicKey();
 
@@ -163,7 +170,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (
             address(config.electorate) == address(0) || candidates.length < 2 || trustees.length == 0
                 || config.votingDuration == 0 || config.decryptionDuration == 0 || config.turnoutBps > BPS
-                || config.precision == 0 || config.publicKeyHash == bytes32(0) || config.start < block.timestamp
+                || config.precision == 0 || config.precision > MAX_PRECISION || config.publicKeyHash == bytes32(0)
+                || config.start < block.timestamp
         ) revert InvalidConfig();
         if (!schemes.isUsableForNewElections(config.schemeId)) revert SchemeNotUsable(config.schemeId);
 
@@ -271,6 +279,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (ballotSchemeId(ballot) != schemeId) revert WrongScheme();
 
         address voter = _msgSender();
+        if (++ballotsCastBy[electionId][voter] > MAX_BALLOTS_PER_VOTER) revert TooManyBallots();
         bytes32 h = keccak256(ballot);
         address verifier = verifierOf[electionId];
         if (verifier != address(0)) {

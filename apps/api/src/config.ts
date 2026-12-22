@@ -8,8 +8,18 @@ const Env = z.object({
   DEPLOYMENT_FILE: z.string().default("../../deployments/31337.json"),
   /** Key of the relayer account. On Universitas it should be listed in GasExemptionRegistry so relaying is free. */
   RELAYER_PRIVATE_KEY: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
-  /** Comma-separated keys for server-to-server calls. When empty, relay endpoints are open (devnet). */
+  /** Comma-separated keys for server-to-server calls. A caller with a key may relay for any signer. */
   API_KEYS: z.string().default(""),
+  /**
+   * Who the relayer pays gas for without an API key: "verified" (default) relays only for accounts bound to a person
+   * in IdentityRegistry; "open" relays for anyone and is meant for a local devnet.
+   */
+  RELAY_POLICY: z.enum(["verified", "open"]).default("verified"),
+  /** Relayed transactions per signer per minute, and the most gas one relayed request may ask for. */
+  RELAY_PER_MINUTE: z.coerce.number().int().min(1).default(10),
+  RELAY_MAX_GAS: z.coerce.bigint().default(12_000_000n),
+  /** Chat requests per client per minute (the chat pays for a language model). */
+  CHAT_PER_MINUTE: z.coerce.number().int().min(1).default(10),
   CORS_ORIGIN: z.string().default("*"),
   /** Sign-in. AUTH_SECRET signs tickets and sessions; the verifier key holds IDENTITY_VERIFIER_ROLE. */
   AUTH_SECRET: z.string().min(32).optional(),
