@@ -230,11 +230,11 @@ That is 13 to 26 times faster than plain TypeScript. Most of what remains is SHA
 
 | Gap | What a dishonest party could do in the prototype | Planned fix |
 | --- | --- | --- |
-| No ballot validity proof (closed for the Goldilocks schemes, section 13) | A voter could encrypt a non-one-hot vector, for example extra weight for one candidate and negative for another. The "totals <= points cast" check catches some, not all | the relayer now requires the proof; next, check it in consensus through a Besu precompile and `setVerifier` |
+| No ballot validity proof for schemes outside Goldilocks (the default hybrid) | A voter could encrypt a non-one-hot vector: shift votes (+k for one candidate, -k for another), which passes the "totals <= points cast" check, or, as the last voter, cancel everyone else's ballots so that the decrypted total reveals one target voter's choice | use `n4096-goldilocks`, whose ballots carry proofs (section 13); proofs for the hybrid are open |
 | Weight is public | The voter's address and weight, hence their group, are visible (not their choice) | the Merkle-leaf registration and private weight of sections 5 and 6 |
 | No proof of correct partial decryption | A trustee could shift the result by a whole number of votes | a proof that `d_i = c1 S_i + flood` for the committed `S_i` |
 | n-of-n trustees | One trustee missing blocks the result (the election then fails after the decryption deadline) | k-of-m threshold, for example Shamir shares with cleared denominators |
-| Flooding of n2048 | Only a few bits of statistical hiding of each trustee's share | use n4096 as the default, or a larger q |
+| Small electorates | The tally noise grows with the voters' weights, so a committee of three leaves the flooding only about 8 bits above it (section 13.5) | a lower `precision` for small electorates, or threshold decryption without published partials |
 | Receipts | A voter who keeps the randomness can prove their vote | MACI-style key change; re-voting already exists |
 
 ## 13. Ballot validity proof (December 2026)
@@ -249,90 +249,127 @@ and a commitment `h`. Secret: `r`, `e1`, `e2`, `m` and the commitment randomness
 
 1. every `r_i` and `rho_i` is in {-1, 0, 1}, every error coefficient in [-31, 31] (the scheme samples [-21, 21]);
 2. every `m_l` is 0 or 1 and at most one is 1 (one candidate, or blank);
-3. `h = G u` for the vector `u = (r, e1, e2, m, rho)` and a fixed public random matrix `G` (32 rows);
-4. for two challenges `alpha_1, alpha_2` derived by hashing `h`, the ciphertext, the election and the voter:
+3. `h = G u` for the vector `u = (r, e1, e2, m, rho)` and a fixed public random matrix `G` (64 rows);
+4. for two challenges `alpha_1, alpha_2` derived by hashing the parameters, the public key, `h`, the ciphertext,
+   the election and the voter:
    `sum_j alpha^j c_j = sum_i r_i v_i(alpha) + sum_j alpha^j x_j`, with `v_i(alpha) = sum_j M_ij alpha^j`,
    `M = [A | B]` and `x = [e1 | e2 + Delta m]`.
 
 Because `h` binds the witness (an Ajtai commitment is binding for short vectors under SIS) before the challenges
 exist, a ciphertext that is not the encryption of the committed `m` passes check 4 for at most `n + K` values of
-each alpha, out of 2^64; with two alphas the chance is below 2^-104. `rho` (2,048 ternary entries, about 3,000 bits
-of entropy against a 2,048-bit `h`) makes `h` statistically hiding by the leftover hash lemma.
+each alpha, out of 2^64; with two alphas the chance is below 2^-104. `rho` (4,096 ternary entries) makes `h`
+statistically hiding by the leftover hash lemma, which needs the collision entropy of `rho`, not its Shannon entropy:
+CBD(1) has collision entropy -log2(1/16 + 1/4 + 1/16) = 1.415 bits per entry, so 5,796 bits against a 4,096-bit `h`
+plus a 256-bit margin.
+
+The verifier fixes the trace height from the parameters and rejects any other. Plonky3 reads the height from the
+proof and accepts any multiple of the periodic columns' length, so without this check a prover could submit a
+trace several times taller: the public columns would repeat, and the witness would become the sum of the copies,
+with every bound multiplied (the independent review found this; a test now builds such a proof and checks that it
+is refused).
 
 ### 13.2 Why this shape
 
 The encryption is an n x n matrix product. Proving it entry by entry needs about n^2 = 16.7 million constraints for
 n = 4096, which is too slow on a phone. Check 4 replaces it with one random linear combination: the prover and the
 verifier each compute the `v_i(alpha)` (n^2 multiplications, outside the proof), and the proof only sums
-`r_i v_i(alpha)` over n rows. The trace has 2n + 2K + 2048 rows (16,384 for n = 4096) and 43 columns.
+`r_i v_i(alpha)` over n rows. The trace has 2n + 2K + 4096 rows (16,384 for n = 4096) and 75 columns.
 
 For this to work the encryption has to live in the STARK field, so the proven schemes use the Goldilocks prime
 `q = 2^64 - 2^32 + 1` (`lwe-regev-v1:n4096-goldilocks`; it is also 1 mod 2^20, as the tally needs). n = 4096 with
 log q = 64 is well inside the HE Standard's 128-bit bound. The cost is less room for noise flooding than with
-log q = 100: about 15 bits of slack, which section 12.5 already flags.
+log q = 100 (section 13.5).
 
-The proof system is a univariate STARK with Plonky3's hiding FRI and Merkle commitments, so it is zero-knowledge.
-FRI uses blowup 8, 40 queries and 16 bits of grinding (about 136 bits of conjectured soundness).
+The proof system is a univariate STARK with Plonky3's hiding FRI and Merkle commitments, so it is zero-knowledge;
+the prover seeds both sources of masking randomness with 256-bit secrets. Challenges live in the degree-5 extension
+of Goldilocks (320 bits). FRI uses blowup 8, 56 queries and 20 bits of query grinding. Plonky3's own calculator
+(`security::security_report` test) gives 128 bits of conjectured soundness, capped by Keccak's collision resistance,
+and 103 bits proven (list decoding). With the quadratic extension and 40 queries of the first version it gave 107
+and 75: the "about 136 bits" stated earlier was wrong.
+
+Binding of `h` rests on SIS/ISIS with 64 rows (plus the two alpha equations) over 2^64 and witness entries up to 31.
+With 32 rows the review's core-SVP estimate was about 2^92 classical and 2^83 quantum; 64 rows double the number of
+equations an attacker must satisfy. The exact figure still needs the lattice estimator (section 13.6).
 
 ### 13.3 Measurements (one core)
 
 | n | Prove (native) | Verify (native) | Prove (WebAssembly) | Verify (WebAssembly) | Proof | Ballot |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1024 | 1.2 s | 0.04 s | | | 148 KiB | 8 KiB |
-| 2048 | 1.3 s | 0.10 s | | | 145 KiB | 16 KiB |
-| 4096 | 2.9 s | 0.45 s | 4.9 s | 0.72 s | 154 KiB | 32 KiB |
+| 1024 | 2.2 s | 0.04 s | | | 277 KiB | 8 KiB |
+| 4096 | 5.0 s | 0.48 s | to re-measure | to re-measure | 297 KiB | 32 KiB |
+
+The stronger parameters (64-row commitment, degree-5 extension, 56 queries) roughly doubled proving time and proof
+size compared with the first version (2.9 s and 154 KiB at n = 4096).
 
 Verification is dominated by expanding A from its seed (about 134 MB of SHAKE128 output for n = 4096). A node that
 keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be measured.
 
-### 13.4 Where the proof is checked today
+### 13.4 Where the proof is checked
 
-- **Relayer:** the API refuses to relay a ballot of a proof-capable scheme without a valid proof, before paying for
-  it (tested: a missing proof and a proof made for another voter are both refused).
-- **Consensus (next):** a Besu precompile that calls the same Rust verifier through JNA, and an `IBallotVerifier`
-  contract that calls the precompile, attached to the scheme with `CryptoSchemeRegistry.setVerifier`. Until then a
-  voter who sends a transaction directly, not through the relayer, could skip the proof.
-- **Size:** a 154 KiB proof costs about 2.5 million gas of calldata. That is acceptable on Universitas, where the
-  relayer is gas-exempt, but it limits a block to about ten ballots at 30 million gas; raising the block gas limit
-  or keeping proofs out of calldata (checked by validators, stored elsewhere) is an open design choice.
+- **Consensus, on Universitas:** the Besu fork has a ballot-proof precompile at `0xBA11` that calls the same Rust
+  verifier through JNA. `StarkBallotVerifier` calls it, and `EncryptedElection.castBallot` refuses a ballot whose
+  proof fails. The verifier needs the public key, which is too large for storage slots, so organisers or trustees
+  store it once per election as contract code (`storePublicKeyChunk`, `sealPublicKey`, checked against the hash
+  fixed at creation). An election keeps the verifier its scheme had when it was created.
+- **Chains without the precompile (the anvil devnet):** the proof goes into a `BallotProof` event, and the SDK's tally
+  checks every counted ballot's proof and leaves out ballots without a valid one (tested: a voter who re-votes
+  directly with an unproven ballot is left out). Trustees must load the proof module to tally.
+- **Relayer:** the API also refuses to relay a ballot without a valid proof, before paying for it.
+- **Cost:** about 0.5 s of CPU per ballot on each validator. The precompile charges 3,000,000 gas plus 4 per byte,
+  so with 30 million gas and 2-second blocks about five ballots fit in a block, roughly 9,000 an hour.
 
-### 13.5 Noise-flooding margin and the choice of Goldilocks (decision, 22 December 2026)
+### 13.5 Noise-flooding margin and the choice of Goldilocks (decision of 22 December 2026, corrected after review)
 
-**Decision:** keep `q = 2^64 - 2^32 + 1` with flooding of 2^40, which leaves about 15 bits between the flooding and the
-tally noise, and justify it with a Rényi-divergence argument instead of the statistical-distance argument.
+**Decision:** keep `q = 2^64 - 2^32 + 1` with flooding bounded by 2^40, and justify the small margin with a
+Rényi-divergence argument instead of the statistical-distance argument. The independent review corrected the
+first version of this section; the figures below are the corrected ones.
 
-**The textbook argument and why it is too strict here.** Each trustee publishes `d_i = c1 S_i + f_i`. The usual
-"noise flooding" proof asks that `d_i` be statistically indistinguishable from a value that does not depend on
-`S_i`, which needs the flooding `f_i` to exceed the noise it hides by about 2^lambda, with lambda = 40 or more. That
-proof is written for an adversary who may ask for many decryptions under the same key. Our protocol never allows
-that:
+**The setting.** Each trustee publishes `d_i = c1 S_i + f_i` once. The textbook "noise flooding" proof asks that
+`d_i` be statistically indistinguishable from a value that does not depend on `S_i`, which needs `f_i` to exceed the
+tally noise `e` it hides by about 2^40. That proof is written for many decryptions under one key. Our protocol uses
+each key once: fresh key shares per election, one partial decryption per trustee, of the encrypted total, and the
+trustee software (`decryptOnce`) refuses a second, different decryption and destroys the share afterwards.
 
-- every election has fresh key shares, generated by the trustees for that election only;
-- each trustee publishes exactly one partial decryption per key, of the encrypted total;
-- the shares are destroyed after the result is final.
+**The flooding.** `f_i` is a rounded Gaussian with standard deviation `sigma = 2^37` (`floodBits - 3`), cut at
+`2^40 = 8 sigma`. The cut changes the distribution by less than 2^-49 per value, which is added to the bounds below
+as a statistical-distance term; the Rényi bound is for the uncut Gaussian (a cut distribution has infinite
+divergence from a shifted one, so the cut must be handled this way).
+
+**The margin depends on the electorate.** The tally noise is the weighted sum of the ballots' noise, about
+`359 * sqrt(sum of the squared points)`. For the rector-election example its standard deviation is about 2^23, so
+`sigma / |e|` is about 2^12 to 2^14 (not 2^15 as first stated: the earlier figure used 2^40 as the width). For a
+committee of three voters, whose points are large, the margin falls to about 2^8. Small electorates should use a
+lower `precision` (fewer points per voter, so less tally noise) or the multi-party decryption below.
 
 **The Rényi-divergence argument.** Rényi divergence replaces statistical distance in lattice security proofs
-(Bai, Langlois, Lepoint, Stehlé and Steinfeld, ASIACRYPT 2015), and it is the basis of threshold LWE schemes with
-small flooding for a bounded number of decryptions (for example Boudgoust and Scholl, ASIACRYPT 2023). For a shift
-`e` and Gaussian flooding of width `sigma`, the order-2 divergence is `R_2(e + D_sigma || D_sigma) = exp(2 pi e^2 / sigma^2)`.
-With `sigma / |e| ~ 2^15` per slot, and K slots, T trustees and Q decryptions per key,
+(Bai, Langlois, Lepoint, Stehlé and Steinfeld, ASIACRYPT 2015) and underlies threshold LWE schemes with small
+flooding for a bounded number of decryptions (for example Boudgoust and Scholl, ASIACRYPT 2023). For a shift `e`
+and Gaussian flooding with standard deviation `sigma`, `R_2(e + D_sigma || D_sigma) = exp(e^2 / sigma^2)`. With
+`sigma / |e| ~ 2^12` per value, K slots, T trustees and one decryption per key:
 
-    R_2 ~ exp(2 pi * K * T * Q * 2^-30) = 1 + about 2^-24   (K = 4, T = 3, Q = 1)
+    R_2 ~ exp(K * T * 2^-24) = 1 + about 2^-20.4   (K = 4, T = 3)
 
-By the probability-preservation property, any event of probability `epsilon` in the real protocol has probability at
-least `epsilon^2 / R_2` in an ideal protocol where the partial decryptions reveal nothing about `S_i`. So an attack
-that recovers a key or decrypts a ballot with probability `epsilon` in the real protocol succeeds with probability
-at least about `epsilon^2` in the ideal one. The cost of the small margin is a square root on the success
-probability of search attacks (key recovery, decrypting a ballot), which a 128-bit parameter set absorbs. It does
-not cover decisional notions under many decryptions, which our single-use keys exclude.
+What this gives, stated carefully:
 
-**What one partial decryption can leak at most.** Independently of the proof, one published value per slot gives
-at most about log2(q / 2^40) = 24 bits about a secret column of 4,096 ternary entries (about 6,500 bits of entropy).
-That is far from enough to recover a key share and decrypt individual ballots.
+- **Search problems** (recover a key share, decrypt a single ballot): an event of probability `epsilon` in the real
+  protocol has probability at least `epsilon^2 / R_2` in an ideal protocol whose partial decryptions reveal nothing.
+  The square root roughly halves the bit security of low-success attacks, so a 128-bit LWE set keeps about 64 bits
+  against such attacks in the worst case. n = 4096 with log q = 64 sits well above 128 bits (section 13.2), which is
+  why we accept this.
+- **Decisional privacy** (telling which way someone voted): this argument does not give a strong bound. Pinsker's
+  inequality turns `R_2` into a statistical distance of about `sqrt(ln R_2 / 2)`, roughly 2^-10.7 per election,
+  which is weak. Ballot privacy against an adversary who sees the partial decryptions therefore rests on the
+  information bound below and on single use of keys, not on this argument.
+- **It assumes the tally noise is bounded,** which needs every counted ballot to be proven valid (sections 13.1 and
+  13.4): an unproven ballot can carry arbitrary noise.
 
-**To do for the argument to apply as written:** sample the flooding from a (rounded) discrete Gaussian instead of the
-uniform distribution used now, because the Rényi bound above is for Gaussian flooding, and enforce single use of key
-shares in the trustee software.
+**What one partial decryption can leak at most.** One published value per slot gives at most about
+`log2(q / 2^40) = 24` bits about a secret column of 4,096 ternary entries (about 6,500 bits of entropy), far from
+enough to recover a key share.
+
+**The clean fix, if the committee requires a statistical margin.** Threshold decryption without published partials:
+the trustees round the result jointly in a small multi-party computation, so no `d_i` is ever public. It keeps
+Goldilocks and removes the flooding question altogether.
 
 **Why Goldilocks, as a real-world optimisation.**
 
@@ -344,11 +381,11 @@ shares in the trustee software.
 - **Mature tooling:** Goldilocks is the field of Plonky2 and Plonky3 and of several production zero-knowledge
   systems, so optimised and reviewed implementations exist.
 - **Security headroom where it matters most:** n = 4096 with log q = 64 is far inside the HE Standard's bound for
-  128-bit security (log q up to about 100 against quantum attacks), so the LWE problem itself has a wide margin;
-  the narrow margin is only in flooding, which the argument above covers.
+  128-bit security, so the LWE problem has a wide margin; the narrow margin is only in flooding.
 
-If a reviewer requires the statistical-distance margin anyway, the fix that keeps Goldilocks is threshold decryption
-without published partials: the trustees round the result jointly in a small multi-party computation.
+The default scheme for elections without proofs is now the hybrid `n4096-q100 + n4096-goldilocks`. The earlier
+default paired n4096-q100 with n2048-q54, whose flooding was no larger than the tally noise; n2048-q54 is kept only
+for benchmarks.
 
 ### 13.6 Still open
 
@@ -356,5 +393,10 @@ without published partials: the trustees round the result jointly in a small mul
   sections 5 and 6.
 - Proofs for the hybrid scheme: both shares, under two keys, summing to a one-hot vector.
 - Proof of correct partial decryption for trustees.
-- The SIS parameters of the commitment (32 rows over Goldilocks for vectors of length 16,384 with entries up to 31)
+- The SIS parameters of the commitment (64 rows over Goldilocks for vectors of length 16,384 with entries up to 31)
   need the same lattice-estimator check as the encryption.
+- The two alpha checks bound a false ciphertext by 2^-104; a third alpha, or alphas in the extension field, would
+  bring that part up to the 128-bit level of the rest of the proof.
+- The proof binds the election id but not the contract or chain id; two EncryptedElection deployments with the same
+  election ids would accept each other's proofs.
+- Multi-party decryption without published partials (section 13.5).
