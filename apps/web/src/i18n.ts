@@ -55,7 +55,7 @@ const dict = {
   scheme: { uk: "Схема шифрування", en: "Encryption scheme" },
   phase: { uk: "Етап", en: "Phase" },
   ballotsCast: { uk: "бюлетенів", en: "ballots" },
-  encrypting: { uk: "Шифрую бюлетень… для великих ключів це може тривати до хвилини.", en: "Encrypting your ballot… with large keys this can take up to a minute." },
+  encrypting: { uk: "Шифрую бюлетень… це займає кілька секунд.", en: "Encrypting your ballot… this takes a few seconds." },
   ballotSent: { uk: "Зашифрований бюлетень надіслано", en: "Encrypted ballot sent" },
   verifyResult: { uk: "Перевірити підсумок", en: "Check the result" },
   resultMatches: { uk: "Підсумок збігається з бюлетенями в блокчейні.", en: "The result matches the ballots on the chain." },

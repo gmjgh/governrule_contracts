@@ -1,8 +1,8 @@
 // Measures the encrypted ballot for the thesis: key generation, encryption, ballot size, tally and decryption.
-// Usage: npm run bench -w @universitas/pqballot [-- <scheme id or short name> ...]
+// Usage: npm run bench -w @universitas/pqballot [-- [--wasm] <scheme id or short name> ...]
 // The large tally reuses a few ciphertexts many times, which makes the noise grow linearly instead of like a
 // square root: the reported noise is a conservative upper bound.
-import { castBallot, decryptResult, encryptedSum, getScheme, hybridSchemes, schemes, type BallotScheme } from "./index.js";
+import { castBallot, decryptResult, encryptedSum, getScheme, hybridSchemes, initWasm, schemes, type BallotScheme } from "./index.js";
 
 const short: Record<string, BallotScheme> = {
   n2048: schemes.n2048,
@@ -39,6 +39,7 @@ function run(scheme: BallotScheme) {
   const [result, combineMs] = time(() => decryptResult(scheme.id, sum, partials, cast));
   return {
     scheme: scheme.id,
+    backend: useWasm ? "wasm" : "typescript",
     voters: voters.length,
     trustees,
     candidates,
@@ -55,13 +56,17 @@ function run(scheme: BallotScheme) {
   };
 }
 
-const wanted = process.argv.slice(2);
+const args = process.argv.slice(2);
+const useWasm = args.includes("--wasm");
+if (useWasm) await initWasm();
+const wanted = args.filter((a) => a !== "--wasm");
 const list = wanted.length ? wanted.map((w) => short[w] ?? getScheme(w)) : [schemes.n2048, schemes.n4096, hybridSchemes.n4096n2048];
 const rows = list.map((s) => {
   const r = run(s);
   console.log(JSON.stringify(r));
   return r;
 });
+console.log(`\nBackend: ${useWasm ? "WebAssembly" : "TypeScript"}`);
 console.log("\n| Scheme | Keygen per trustee (s) | Encrypt per ballot (s) | Ballot (KiB) | Tally of 9,200 (s) | Noise / budget (bits) |");
 console.log("|---|---|---|---|---|---|");
 for (const r of rows) console.log(`| ${r.scheme} | ${r.keygenSecondsPerTrustee} | ${r.encryptSecondsPerBallot} | ${r.ballotKiB} | ${r.tallySeconds} | ${r.noiseBits} / ${r.budgetBits} |`);

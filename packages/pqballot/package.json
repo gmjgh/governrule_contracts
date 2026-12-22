@@ -6,11 +6,15 @@
   "description": "Post-quantum encrypted ballots for Universitas: additively homomorphic LWE encryption, trustee decryption, hybrid schemes and a registry so the scheme can be replaced.",
   "main": "src/index.ts",
   "types": "src/index.ts",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./wasm/pqballot.wasm": "./wasm/pqballot.wasm"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "bench": "tsx src/bench.ts"
+    "bench": "tsx src/bench.ts",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path ../../crates/pqballot-wasm/Cargo.toml && cp ../../crates/pqballot-wasm/target/wasm32-unknown-unknown/release/pqballot_wasm.wasm wasm/pqballot.wasm"
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0"
@@ -20,5 +24,9 @@
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
-  }
+  },
+  "files": [
+    "src",
+    "wasm"
+  ]
 }

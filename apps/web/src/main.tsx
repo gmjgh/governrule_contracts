@@ -5,6 +5,11 @@ import { t, type Lang } from "./i18n";
 import { connectBrowserWallet, devnetWallet, DEVNET_ACCOUNTS, type Wallet } from "./wallet";
 import { Anchors, Chat, Elections, EncryptedElections, History, Organisation, Proposals, SignIn, Treasury, Verify } from "./views";
 import "./style.css";
+import { initWasm } from "@universitas/pqballot";
+import wasmUrl from "@universitas/pqballot/wasm/pqballot.wasm?url";
+
+// Ballot encryption runs in WebAssembly when it loads (about 25 times faster); otherwise in plain TypeScript.
+initWasm(fetch(wasmUrl)).catch((e) => console.warn("WebAssembly ballot encryption unavailable, using TypeScript", e));
 
 const tabs = ["org", "proposals", "elections", "history", "treasury", "verify", "anchors", "chat", "signin"] as const;
 type Tab = (typeof tabs)[number];

@@ -2,3 +2,4 @@ export * from "./scheme.js";
 export * from "./election.js";
 export * as lwe from "./lwe.js";
 export { pack, unpack, hex, fromHex } from "./container.js";
+export { initWasm, disableWasm, wasmBackend } from "./wasm.js";

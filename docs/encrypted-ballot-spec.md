@@ -211,9 +211,20 @@ execution (mostly log data; the figure differs between the local and CI Foundry 
 Besu network) plus about 1.1 million for calldata, so 10 to 15 ballots fit in a 30-million-gas block.
 
 **Reading:** the arithmetic is right and the noise budget holds, but 12 s per ballot in a browser is too slow. The
-cost is n^2 small multiplications with BigInt; a WebAssembly build with 64-bit or 128-bit native arithmetic (for
-example in Rust) should be two to three orders of magnitude faster. That port is the next engineering step and a
-measurable thesis result.
+cost is n^2 small multiplications with BigInt.
+
+**WebAssembly (`crates/pqballot-wasm`).** The same scheme in Rust with native u128 arithmetic, compiled to a 47 KiB
+WebAssembly module. Byte formats are identical, so keys, ballots and decryptions mix with the TypeScript code (tested
+both ways). `initWasm()` switches every LWE scheme to it; the web app and the API load it at start.
+
+| Scheme (WebAssembly) | Key share per trustee | Encrypt one ballot | Tally of 9,200 | Noise / budget (bits) |
+| --- | --- | --- | --- | --- |
+| n2048-q54 | 0.47 s | 0.11 s | 1.0 s | 27 / 33 |
+| n4096-q100 | 2.3 s | 0.46 s | 3.1 s | 66 / 79 |
+| hybrid n4096 + n2048 | 3.1 s | 0.88 s | 4.3 s | 27 / 33 |
+
+That is 13 to 26 times faster than plain TypeScript. Most of what remains is SHAKE128 expanding the rows of `A`
+(about 110 MB of output per n4096 ballot); a phone should still stay within a few seconds, to be measured.
 
 ### 12.5 Not built yet, and what each gap allows today
 

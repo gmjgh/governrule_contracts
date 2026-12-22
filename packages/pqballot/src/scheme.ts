@@ -5,6 +5,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 import * as lwe from "./lwe.js";
 import { pack, unpack, utf8, fromUtf8, hex } from "./container.js";
 import { mod, randomBytes } from "./math.js";
+import { WasmLwe, wasmBackend } from "./wasm.js";
 
 export interface DecryptResult {
   values: bigint[];
@@ -66,7 +67,17 @@ export class LweScheme implements BallotScheme {
   newSetup() {
     return lwe.newSeed();
   }
+  /** The WebAssembly backend when it is loaded (initWasm) and fits these parameters. */
+  private fast() {
+    const w = wasmBackend();
+    return w && WasmLwe.supports(this.params) ? w : null;
+  }
   keygenShare(setup: Uint8Array, slots: number) {
+    const w = this.fast();
+    if (w) {
+      const [secret, pub] = unpack(w.keygen(this.params, setup, slots));
+      return { secret: secret.slice(), public: pub.slice() };
+    }
     const k = lwe.keygenShare(this.params, setup, slots);
     return { secret: lwe.encodeSecretShare(k.secret), public: lwe.encodePublicKey(this.params, k.public) };
   }
@@ -74,9 +85,18 @@ export class LweScheme implements BallotScheme {
     return lwe.encodePublicKey(this.params, lwe.combinePublicShares(this.params, shares.map((s) => lwe.decodePublicKey(this.params, s))));
   }
   encrypt(publicKey: Uint8Array, plaintext: readonly bigint[]) {
+    const w = this.fast();
+    if (w) return w.encrypt(this.params, publicKey, plaintext);
     return lwe.encodeCiphertext(this.params, lwe.encrypt(this.params, lwe.decodePublicKey(this.params, publicKey), plaintext));
   }
   tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]) {
+    const w = this.fast();
+    if (w) {
+      let accBytes: Uint8Array | null = null;
+      for (const b of ballots) accBytes = w.tallyAdd(this.params, accBytes, b.ciphertext, b.weight);
+      if (!accBytes) throw new Error("no ballots");
+      return accBytes;
+    }
     let acc: lwe.LweCiphertext | null = null;
     for (const b of ballots) acc = lwe.addScaled(this.params, acc, lwe.decodeCiphertext(this.params, b.ciphertext), b.weight);
     if (!acc) throw new Error("no ballots");
@@ -84,6 +104,8 @@ export class LweScheme implements BallotScheme {
   }
   partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array) {
     const share = lwe.decodeSecretShare(secret);
+    const w = this.fast();
+    if (w) return w.partialDecrypt(this.params, secret, encryptedSum, share.slots);
     return lwe.encodePartial(this.params, lwe.partialDecrypt(this.params, share, lwe.decodeCiphertext(this.params, encryptedSum)));
   }
   combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]) {
