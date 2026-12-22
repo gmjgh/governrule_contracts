@@ -18,6 +18,8 @@ export const DeploymentSchema = z.object({
   identity: address,
   history: address,
   treasury: address,
+  cryptoSchemes: address,
+  encryptedElections: address,
   gasExemptionRegistry: address,
   validatorRegistry: address,
 });

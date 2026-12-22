@@ -1,7 +1,8 @@
-# Weighted encrypted ballot: working specification (draft 0.1)
+# Weighted encrypted ballot: working specification (draft 0.2)
 
-Status: design draft for review by the author. Nothing here is implemented yet. Parameters marked TBD must be fixed
-and checked with a lattice security estimator before any code is written.
+Status: a working prototype of the encryption, tally, decryption and crypto agility exists (section 12). The
+zero-knowledge proofs of sections 6 and the hiding of the voter's group are not built yet. Parameters marked TBD
+must be checked with a lattice security estimator before real use.
 
 ## 1. Goal
 
@@ -131,3 +132,95 @@ interface IEncryptedElection {
 2. Which STARK prover: candidates are Plonky3, Stwo and Winterfell (check maintenance and licences).
 3. Trustee set and threshold for the reference university.
 4. Do we publish per-group turnout (it reveals less than per-group votes, but still something)?
+
+## 12. Prototype (December 2026)
+
+Code: `packages/pqballot` (TypeScript library), `contracts/crypto/CryptoSchemeRegistry.sol`,
+`contracts/crypto/IBallotVerifier.sol`, `contracts/elections/EncryptedElection.sol`, tests in
+`test/EncryptedElection.t.sol`, `packages/pqballot/test` and `apps/api/test/encrypted.test.ts` (a full election on the
+devnet: key generation, encrypted votes through the relayer, decryption, result, independent check).
+
+### 12.1 What it does
+
+- **Encryption:** unstructured LWE in matrix form (Lindner-Peikert). `A` (n x n) comes from a public 32-byte seed through
+  SHAKE128, so it is never stored. One ciphertext carries all `K` candidate slots: `c1 = rA + e1` (n elements) and
+  `c2 = rB + e2 + floor(q/t) m` (K elements). This answers open question 1: one ciphertext with K slots, no packed digits.
+- **Ballot:** a one-hot vector over the candidates (all zeros is a blank ballot), wrapped in an envelope that names the
+  scheme: `pack(["UVB1", schemeName, ciphertext])`. The contract reads the scheme name and refuses a ballot whose scheme
+  is not the election's.
+- **Weighted tally:** anyone computes `sum_v w_v * ct_v` from the ballots in the chain's event log, with
+  `w_v = floor(weight_v * P / eligibleWeight)` points and `P = 10^6`. The contract stores only each voter's latest ballot
+  hash and points; a voter may re-vote and only the last ballot counts.
+- **Decryption:** every trustee holds a share `S_i` of the secret; the public key is `B = sum_i (A S_i + E_i)`. After
+  voting closes each trustee publishes `c1 S_i` plus uniform flooding noise; anyone combines them. Every trustee then
+  submits the totals; when all agree the result is final, any disagreement marks the election as disputed.
+- **Checks without proofs:** totals cannot exceed the points cast, and decryption reports how much of the noise budget
+  is used, which catches accidental or random tampering with a partial decryption (not a deliberate shift).
+- **All moduli are primes with `q = 1 (mod t)`**, so sums that wrap around `t` decode cleanly. The hybrid scheme needs
+  this, because its random shares wrap.
+
+### 12.2 Replacing the encryption (crypto agility)
+
+1. **Every ballot names its scheme**, and the library looks schemes up in a registry (`registerScheme`, `getScheme`).
+   A new scheme is a class implementing `BallotScheme` (key share generation, combining, encryption, weighted tally,
+   partial decryption, combination). Nothing else changes.
+2. **On chain, `CryptoSchemeRegistry`** lists the accepted schemes with the keccak256 of their canonical parameters, a
+   specification link and an optional proof verifier. Governance (a vote) adds a scheme, marks one `Deprecated`
+   (running elections finish, no new ones) or `Broken` (no more ballots at once, and it cannot be revived). An election
+   pins its scheme when it is created, so a running election never changes under the voters.
+3. **A broken scheme mid-election:** the organiser cancels the election and runs it again on a new scheme.
+4. **Proofs arrive the same way:** `setVerifier` attaches an `IBallotVerifier` (for example a STARK verifier using a
+   Universitas precompile) to a scheme; from then on the contract checks a proof with every ballot.
+5. **Hybrid by default (defence in depth):** `HybridScheme(A, B)` splits each vote into two random shares
+   `m = m1 + m2 (mod t)` and encrypts `m1` under scheme A and `m2` under scheme B. Each share alone is uniformly random,
+   so reading a vote needs breaking both. This is the answer to "collect now, decrypt later": published ballots can
+   never be re-encrypted, so the protection for later attacks must be in them from the start. The two parts can be
+   different assumptions; today both are LWE with independent keys and parameters
+   (`hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n2048-q54)`). A second, non-lattice additive scheme would make the
+   hybrid stronger and is an open research question.
+6. A test checks that the parameter hashes the deploy script registers on chain are exactly the ones the library
+   computes, so client and chain cannot drift apart.
+
+### 12.3 Parameter sets
+
+| Scheme | n | q | t | Secret / error | Flooding | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `lwe-regev-v1:dev-n128` | 128 | 2^61 - 2^21 + 1 | 2^20 | CBD(1) / CBD(2) | 2^30 | tests only, no security |
+| `lwe-regev-v1:n2048-q54` | 2048 | 2^54 - 2^24 + 1 | 2^20 | CBD(1) / CBD(21), sigma 3.2 | 2^26 | candidate; flooding has only a few bits of slack |
+| `lwe-regev-v1:n4096-q100` | 4096 | 2^100 - 2^20 + 1 | 2^20 | CBD(1) / CBD(21) | 2^64 | candidate default |
+
+The n and log q pairs follow the Homomorphic Encryption Standard (2018) tables for about 128-bit security with small
+secrets (n = 4096, log q <= 101 against quantum attacks). Those tables are for ring LWE; plain LWE with the same
+numbers is at least as hard, but the exact level with these distributions must be confirmed with the lattice
+estimator (TBD).
+
+### 12.4 Measurements (Node.js 22, plain TypeScript with BigInt, one core)
+
+Rector-election electorate: 800 academics (75%), 400 other staff (10%), 8,000 students (15%), 9,200 ballots, 4
+candidates, 3 trustees. The tally reuses 4 ciphertexts, which makes the noise grow linearly: the noise figures are a
+conservative upper bound.
+
+| Scheme | Key share per trustee | Encrypt one ballot | Ballot size | Public key | Tally of 9,200 | Noise / budget (bits) |
+| --- | --- | --- | --- | --- | --- | --- |
+| n2048-q54 | 3.6 s | 1.5 s | 14 KiB | 56 KiB | 6.9 s | 28 / 33 |
+| n4096-q100 | 28.7 s | 11.8 s | 52 KiB | 208 KiB | 37.2 s | 65 / 79 |
+| hybrid n4096 + n2048 | 29.9 s | 11.9 s | 66 KiB | 264 KiB | 45.2 s | 29 / 33 |
+
+Partial decryption takes about 10 ms per trustee. On chain, a 66 KiB hybrid ballot costs about 0.9 million gas of
+execution (mostly log data) plus about 1.1 million for calldata, so about 15 ballots fit in a 30-million-gas block.
+
+**Reading:** the arithmetic is right and the noise budget holds, but 12 s per ballot in a browser is too slow. The
+cost is n^2 small multiplications with BigInt; a WebAssembly build with 64-bit or 128-bit native arithmetic (for
+example in Rust) should be two to three orders of magnitude faster. That port is the next engineering step and a
+measurable thesis result.
+
+### 12.5 Not built yet, and what each gap allows today
+
+| Gap | What a dishonest party could do in the prototype | Planned fix |
+| --- | --- | --- |
+| No ballot validity proof | A voter could encrypt a non-one-hot vector, for example extra weight for one candidate and negative for another. The "totals <= points cast" check catches some, not all | STARK for section 6, attached with `setVerifier` |
+| Weight is public | The voter's address and weight, hence their group, are visible (not their choice) | the Merkle-leaf registration and private weight of sections 5 and 6 |
+| No proof of correct partial decryption | A trustee could shift the result by a whole number of votes | a proof that `d_i = c1 S_i + flood` for the committed `S_i` |
+| n-of-n trustees | One trustee missing blocks the result (the election then fails after the decryption deadline) | k-of-m threshold, for example Shamir shares with cleared denominators |
+| Flooding of n2048 | Only a few bits of statistical hiding of each trustee's share | use n4096 as the default, or a larger q |
+| Receipts | A voter who keeps the randomness can prove their vote | MACI-style key change; re-voting already exists |

@@ -22,7 +22,10 @@ import {
   IdentityRegistryAbi,
   HistoryIndexAbi,
   UCreditTreasuryAbi,
+  CryptoSchemeRegistryAbi,
+  EncryptedElectionAbi,
 } from "./abis/index.js";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -30,6 +33,9 @@ export const ProposalStates = ["Pending", "Active", "Defeated", "Succeeded", "Ex
 export const ElectionStatuses = ["None", "Active", "Decided", "Failed", "Canceled"] as const;
 export const ElectionFailReasons = ["None", "LowTurnout", "NoMajority", "TieForRunoff", "NoCandidates"] as const;
 export const VoteSupport = { against: 0, for: 1, abstain: 2 } as const;
+export const SchemeStatuses = ["None", "Active", "Deprecated", "Broken"] as const;
+export const EncryptedStatuses = ["None", "Active", "Decided", "Failed", "Canceled", "Disputed"] as const;
+export const EncryptedFailReasons = ["None", "LowTurnout", "Tie", "DecryptionTimeout", "NoVotes"] as const;
 
 export function universitasChain(chainId: number, rpcUrl: string): Chain {
   return {
@@ -405,6 +411,143 @@ export class UniversitasClient {
 
   claimAllowanceCalldata(providerId: Hex): Hex {
     return encodeFunctionData({ abi: UCreditTreasuryAbi, functionName: "claimAllowance", args: [providerId] });
+  }
+
+  // ---------------------------------------------------------------- encrypted (post-quantum) elections
+
+  async cryptoSchemes() {
+    const reg = this.deployment.cryptoSchemes;
+    const count = await this.read<bigint>(reg, CryptoSchemeRegistryAbi, "schemeCount");
+    return Promise.all(
+      Array.from({ length: Number(count) }, async (_, i) => {
+        const id = await this.read<Hex>(reg, CryptoSchemeRegistryAbi, "schemeIds", [BigInt(i)]);
+        const s = await this.read<{ name: string; paramsHash: Hex; specURI: string; verifier: Address; status: number; addedAt: bigint; changedAt: bigint }>(reg, CryptoSchemeRegistryAbi, "scheme", [id]);
+        return { id, ...s, status: SchemeStatuses[s.status] };
+      }),
+    );
+  }
+
+  async encryptedElectionCount() {
+    return this.read<bigint>(this.deployment.encryptedElections, EncryptedElectionAbi, "electionCount");
+  }
+
+  async encryptedElection(electionId: bigint) {
+    const ee = this.deployment.encryptedElections;
+    const [e, candidates, trustees, voterCount] = await Promise.all([
+      this.read<Record<string, any>>(ee, EncryptedElectionAbi, "getElection", [electionId]),
+      this.read<Address[]>(ee, EncryptedElectionAbi, "candidatesOf", [electionId]),
+      this.read<Address[]>(ee, EncryptedElectionAbi, "trusteesOf", [electionId]),
+      this.read<bigint>(ee, EncryptedElectionAbi, "voterCount", [electionId]),
+    ]);
+    const scheme = await this.read<{ name: string; status: number }>(this.deployment.cryptoSchemes, CryptoSchemeRegistryAbi, "scheme", [e.config.schemeId]);
+    const totals = await this.read<bigint[]>(ee, EncryptedElectionAbi, "totalsOf", [electionId]);
+    const now = (await this.publicClient.getBlock()).timestamp;
+    const end = BigInt(e.config.start) + BigInt(e.config.votingDuration);
+    const phase =
+      EncryptedStatuses[e.status] !== "Active"
+        ? EncryptedStatuses[e.status]
+        : now < BigInt(e.config.start)
+          ? "NotStarted"
+          : now <= end
+            ? "Voting"
+            : now <= end + BigInt(e.config.decryptionDuration)
+              ? "Decrypting"
+              : "DecryptionOverdue";
+    return {
+      id: electionId,
+      title: e.title as string,
+      status: EncryptedStatuses[e.status],
+      phase,
+      failReason: EncryptedFailReasons[e.failReason],
+      scheme: { id: e.config.schemeId as Hex, name: scheme.name, status: SchemeStatuses[scheme.status] },
+      contextId: e.config.contextId as Hex,
+      start: e.config.start as bigint,
+      votingEnd: end,
+      decryptionEnd: end + BigInt(e.config.decryptionDuration),
+      precision: BigInt(e.config.precision),
+      turnoutBps: Number(e.config.turnoutBps),
+      publicKeyHash: e.config.publicKeyHash as Hex,
+      eligibleWeight: e.eligibleWeight as bigint,
+      castWeight: e.castWeight as bigint,
+      castPoints: e.castPoints as bigint,
+      voterCount,
+      candidates,
+      trustees,
+      partialsPublished: Number(e.partialsPublished),
+      resultsSubmitted: Number(e.resultsSubmitted),
+      winner: e.winner as Address,
+      totals,
+    };
+  }
+
+  async encryptedElections(offset = 0, limit = 20) {
+    const count = Number(await this.encryptedElectionCount());
+    const ids = Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, i) => BigInt(count - offset - i));
+    return { total: count, items: await Promise.all(ids.map((i) => this.encryptedElection(i))) };
+  }
+
+  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished", electionId: bigint) {
+    return (await this.publicClient.getContractEvents({
+      address: this.deployment.encryptedElections,
+      abi: EncryptedElectionAbi,
+      eventName,
+      args: { electionId },
+      fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+  }
+
+  /** The joint public key from the chain's log, checked against the hash fixed at creation. */
+  async encryptedElectionPublicKey(electionId: bigint): Promise<Hex | null> {
+    const [e, logs] = await Promise.all([this.encryptedElection(electionId), this.encryptedLogs("PublicKeyPublished", electionId)]);
+    const { keccak256 } = await import("viem");
+    const match = logs.map((l) => l.args.publicKey as Hex).find((k) => keccak256(k) === e.publicKeyHash);
+    return match ?? null;
+  }
+
+  /** Each voter's latest ballot, read from the log and checked against the hash the contract counts. */
+  async countedEncryptedBallots(electionId: bigint) {
+    const ee = this.deployment.encryptedElections;
+    const n = Number(await this.read<bigint>(ee, EncryptedElectionAbi, "voterCount", [electionId]));
+    const page = await this.read<readonly [Address[], Hex[], bigint[]]>(ee, EncryptedElectionAbi, "votersPage", [electionId, 0n, BigInt(n)]);
+    const logs = await this.encryptedLogs("BallotCast", electionId);
+    const { keccak256 } = await import("viem");
+    const byHash = new Map(logs.map((l) => [keccak256(l.args.ballot as Hex), l.args.ballot as Hex]));
+    return page[0].map((voter, i) => {
+      const ballot = byHash.get(page[1][i]);
+      if (!ballot) throw new Error(`ballot of ${voter} is missing from the log`);
+      return { voter, points: page[2][i], ballot };
+    });
+  }
+
+  /** The encrypted weighted sum, which anyone can compute from the chain. */
+  async encryptedElectionSum(electionId: bigint) {
+    const [e, ballots] = await Promise.all([this.encryptedElection(electionId), this.countedEncryptedBallots(electionId)]);
+    const sum = pqEncryptedSum(e.scheme.name, ballots.map((b) => ({ ballot: pqFromHex(b.ballot), weight: b.points })));
+    return { scheme: e.scheme.name, sum: pqHex(sum), ballots: ballots.length, castPoints: e.castPoints };
+  }
+
+  /** Recomputes the result from the public ballots and partial decryptions and compares it with what was recorded. */
+  async verifyEncryptedResult(electionId: bigint) {
+    const [e, s, partialLogs] = await Promise.all([this.encryptedElection(electionId), this.encryptedElectionSum(electionId), this.encryptedLogs("PartialDecryptionPublished", electionId)]);
+    const partials = partialLogs.map((l) => pqFromHex(l.args.share as Hex));
+    if (partials.length !== e.trustees.length) return { complete: false, partials: partials.length, trustees: e.trustees.length };
+    const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
+    const recorded = e.totals.map((x) => BigInt(x));
+    return {
+      complete: true,
+      totals: r.totals,
+      blankPoints: r.blankWeight,
+      noiseBits: r.noiseBits,
+      budgetBits: r.budgetBits,
+      checksPassed: r.ok,
+      problems: r.problems,
+      recordedTotals: recorded,
+      matchesRecorded: recorded.length === 0 ? null : recorded.every((x, i) => x === r.totals[i]),
+    };
+  }
+
+  castEncryptedBallotCalldata(electionId: bigint, ballot: Hex, proof: Hex = "0x"): Hex {
+    return encodeFunctionData({ abi: EncryptedElectionAbi, functionName: "castBallot", args: [electionId, ballot, proof] });
   }
 
   // ---------------------------------------------------------------- chain contracts

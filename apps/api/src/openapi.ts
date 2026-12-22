@@ -59,6 +59,19 @@ export const openApi = {
         responses: ok("signature request"),
       },
     },
+    "/crypto-schemes": { get: { summary: "Ballot encryption schemes accepted on chain, with status Active, Deprecated or Broken", responses: ok("schemes") } },
+    "/encrypted-elections": { get: { summary: "Elections with post-quantum encrypted ballots, newest first", parameters: paging, responses: ok("elections") } },
+    "/encrypted-elections/{id}": { get: { summary: "One encrypted election: phase, scheme, turnout, totals once decided", parameters: [param("id", num)], responses: ok("election") } },
+    "/encrypted-elections/{id}/public-key": { get: { summary: "The joint public key, read from the chain and checked against its hash", parameters: [param("id", num)], responses: ok("public key") } },
+    "/encrypted-elections/{id}/encrypted-sum": { get: { summary: "The encrypted weighted sum of the counted ballots, computed from the chain", parameters: [param("id", num)], responses: ok("encrypted sum") } },
+    "/encrypted-elections/{id}/verify": { get: { summary: "Recompute the result from public ballots and partial decryptions and compare with the record", parameters: [param("id", num)], responses: ok("check") } },
+    "/typed-data/encrypted-ballot": {
+      post: {
+        summary: "ERC-2771 forward request to sign for an encrypted ballot made in the voter's browser",
+        requestBody: { content: { "application/json": { schema: { type: "object", required: ["electionId", "voter", "ballot"], properties: { electionId: num, voter: address, ballot: { type: "string" }, proof: { type: "string" } } } } } },
+        responses: ok("typed data"),
+      },
+    },
     "/anchors": { get: { summary: "Public OpenTimestamps anchors of block hashes, newest first", responses: ok("anchors") } },
     "/anchors/{file}": { get: { summary: "Download an anchor statement or its .ots proof", parameters: [param("file", { type: "string" })], responses: ok("file") } },
     "/typed-data/ballot": {

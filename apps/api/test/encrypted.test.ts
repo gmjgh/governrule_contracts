@@ -1,0 +1,117 @@
+// End to end on the devnet: trustees make keys, voters cast post-quantum encrypted ballots through the relayer,
+// anyone computes the encrypted sum from the chain, trustees decrypt and agree on the result.
+// Skipped when DEVNET_RPC is not set. Uses the insecure dev scheme for speed; the flow is the same for n4096.
+import { describe, expect, it } from "vitest";
+import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { EncryptedElectionAbi, University } from "@universitas/sdk";
+import { castBallot, getScheme, hex, fromHex } from "@universitas/pqballot";
+import { loadConfig } from "../src/config.js";
+import { createApp } from "../src/app.js";
+import deployment from "../../../deployments/31337.json" with { type: "json" };
+
+const rpc = process.env.DEVNET_RPC;
+const suite = rpc ? describe : describe.skip;
+
+// anvil development keys, devnet only
+const RELAYER = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+const ADMIN = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+const TRUSTEE_KEYS = [
+  "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e",
+  "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
+  "0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97",
+] as const;
+const VOTERS = [
+  { key: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d", choice: 0 }, // academic 1
+  { key: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a", choice: 1 }, // academic 2
+  { key: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a", choice: 1 }, // staff 1
+  { key: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba", choice: 0 }, // student 1
+] as const;
+const SCHEME = "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)";
+
+suite("post-quantum encrypted election on devnet", () => {
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER } as NodeJS.ProcessEnv));
+  const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
+  const chain = { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } };
+  const pub = createPublicClient({ chain, transport: http(rpc) });
+  const wallet = (key: Hex) => createWalletClient({ account: privateKeyToAccount(key), chain, transport: http(rpc) });
+  const send = async (key: Hex, functionName: string, args: unknown[]) => {
+    const hash = await wallet(key).writeContract({ address: deployment.encryptedElections as Hex, abi: EncryptedElectionAbi, functionName, args } as never);
+    const r = await pub.waitForTransactionReceipt({ hash });
+    expect(r.status).toBe("success");
+  };
+  const rpcCall = (method: string, params: unknown[] = []) =>
+    fetch(rpc!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+
+  it("runs the whole election and anyone can verify the result", async () => {
+    const scheme = getScheme(SCHEME);
+    const schemes = await get("/crypto-schemes");
+    expect(schemes.map((s: any) => s.name)).toContain(SCHEME);
+
+    // 1. trustees generate key shares; the joint public key is their sum
+    const setup = scheme.newSetup();
+    const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 2));
+    const publicKey = scheme.combinePublicShares(shares.map((s) => s.public));
+
+    // 2. the organiser creates the election and publishes the key
+    const block = await pub.getBlock();
+    // anvil stamps new blocks with the wall clock, which can be ahead of the last block
+    const start = BigInt(Math.max(Number(block.timestamp), Math.floor(Date.now() / 1000))) + 60n;
+    const config = {
+      electorate: deployment.orgStructure,
+      contextId: University.units.university,
+      schemeId: keccak256(new TextEncoder().encode(SCHEME)),
+      publicKeyHash: keccak256(publicKey),
+      start,
+      votingDuration: 86_400n,
+      decryptionDuration: 86_400n,
+      turnoutBps: 5000,
+      precision: 1_000_000,
+    };
+    const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
+    const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
+    await send(ADMIN, "createElection", [config, candidates, trustees, "Student parliament head (encrypted demo)", ""]);
+    const list = await get("/encrypted-elections");
+    const id = Number(list.items[0].id);
+    await send(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
+    await rpcCall("evm_increaseTime", [120]);
+    await rpcCall("evm_mine");
+
+    // 3. voters encrypt on their own device and the relayer submits for free
+    const key = fromHex((await get(`/encrypted-elections/${id}/public-key`)).publicKey);
+    for (const v of VOTERS) {
+      const voter = privateKeyToAccount(v.key);
+      const ballot = hex(castBallot(scheme, key, 2, v.choice));
+      const typed = await (await app.request("/typed-data/encrypted-ballot", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ electionId: id, voter: voter.address, ballot }) })).json() as any;
+      const m = typed.message;
+      const signature = await voter.signTypedData({
+        domain: typed.domain, types: typed.types, primaryType: "ForwardRequest",
+        message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) },
+      });
+      const res = await app.request("/relay/forward", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: m, signature }) });
+      expect(res.status).toBe(200);
+    }
+    const during = await get(`/encrypted-elections/${id}`);
+    expect(during.voterCount).toBe("4");
+    expect(during.totals).toEqual([]); // nothing readable while voting
+
+    // 4. voting closes; each trustee decrypts the public encrypted sum with its own share
+    await rpcCall("evm_increaseTime", [86_400 + 10]);
+    await rpcCall("evm_mine");
+    const sum = fromHex((await get(`/encrypted-elections/${id}/encrypted-sum`)).sum);
+    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+      await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
+    }
+    const check = await get(`/encrypted-elections/${id}/verify`);
+    expect(check.checksPassed).toBe(true);
+    // academics 250,000 points each, staff 100,000, students 75,000
+    expect(check.totals).toEqual(["325000", "350000"]);
+
+    // 5. every trustee submits the totals it computed; the result is final when all agree
+    for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [BigInt(id), check.totals.map(BigInt)]);
+    const after = await get(`/encrypted-elections/${id}`);
+    expect(after.status).toBe("Decided");
+    expect(after.winner.toLowerCase()).toBe(candidates[1]);
+    expect((await get(`/encrypted-elections/${id}/verify`)).matchesRecorded).toBe(true);
+  });
+});

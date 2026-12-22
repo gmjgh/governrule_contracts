@@ -8,6 +8,7 @@ Everything around the contracts lives in this repository as npm workspaces:
 | `apps/api` | REST API (OpenAPI at `/openapi.json`), gasless relayer, AI chat harness |
 | `apps/mcp` | MCP server for other AI assistants (stdio or streamable HTTP) |
 | `apps/web` | Web app in Ukrainian and English: organisation, proposals, elections, history, uCredit allowance, document verification, public anchors, AI chat |
+| `packages/pqballot` | Post-quantum encrypted ballots: LWE encryption, weighted tally, trustee decryption, hybrid schemes, scheme registry |
 | `apps/anchor` | Free hourly anchoring of block hashes in Bitcoin through OpenTimestamps |
 | `apps/bench` | Load test for the thesis measurements |
 | `scripts/devnet.sh` | Local chain with the university deployment and demo data |
@@ -81,6 +82,21 @@ If someone later rewrote history before that block, the block hash would change 
 Keep the anchors directory somewhere public, such as a git repository, so others hold copies. Set `ANCHOR_DIR` for the API
 to list them at `GET /anchors` and in the web app's Anchors tab.
 
+## Post-quantum secret ballots
+
+`EncryptedElection` runs elections whose ballots are encrypted in the voter's browser with lattice (LWE) encryption,
+which resists quantum computers. Nobody can read a ballot; the trustees jointly decrypt only the weighted total, and
+anyone can recompute and check the result from the chain (`GET /encrypted-elections/:id/verify`).
+
+The encryption is replaceable. `CryptoSchemeRegistry` lists the accepted schemes; governance adds new ones and marks old
+ones Deprecated or Broken, and each election pins its scheme. The default is a hybrid that splits every vote across two
+independent schemes, so both must be broken to read it. Details, parameters, measurements and the gaps that the proof
+layer will close are in `docs/encrypted-ballot-spec.md`, section 12.
+
+Endpoints: `GET /crypto-schemes`, `GET /encrypted-elections`, `GET /encrypted-elections/:id`, `.../public-key`,
+`.../encrypted-sum`, `.../verify`, and `POST /typed-data/encrypted-ballot` to prepare a gasless ballot.
+Benchmark: `npm run bench -w @universitas/pqballot`.
+
 ## Sign-in
 
 Without a user database, in two steps:
@@ -143,5 +159,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- Encrypted ballots; the design is in docs/encrypted-ballot-spec.md and the post-quantum plan in the roadmap doc.
+- The proof layer for encrypted ballots (validity, private weights, correct decryption), k-of-m trustees and a
+  WebAssembly build of the encryption; see docs/encrypted-ballot-spec.md, section 12.5.
 - Streaming chat replies and conversation history storage (history stays in the browser).

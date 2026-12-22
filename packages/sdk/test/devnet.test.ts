@@ -13,7 +13,7 @@ suite("devnet", () => {
   it("discovers the modules", async () => {
     const modules = await client.modules();
     expect(modules.map((m) => m.kind)).toContain("records");
-    expect(modules).toHaveLength(11);
+    expect(modules).toHaveLength(13);
   });
 
   it("reads the university tree and quota weights", async () => {

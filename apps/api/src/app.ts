@@ -124,9 +124,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
         signature: sig,
       })
       .parse(await c.req.json());
-    const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury].map((t) => t.toLowerCase());
+    const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury, client.deployment.encryptedElections].map((t) => t.toLowerCase());
     if (!allowedTargets.includes(b.request.to.toLowerCase())) {
-      return c.json({ error: "the relayer only forwards calls to the voting, election and treasury modules" }, 400);
+      return c.json({ error: "the relayer only forwards calls to the voting, election, encrypted election and treasury modules" }, 400);
     }
     return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
   });
@@ -171,6 +171,26 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return json(c, await client.history("kind", z.string().min(1).parse(c.req.param("kind")), q.offset, q.limit, q.newestFirst));
   });
   app.get("/treasury", async (c) => json(c, await client.treasury()));
+
+  // ---------------------------------------------------------------- encrypted (post-quantum) elections
+  app.get("/crypto-schemes", async (c) => json(c, await client.cryptoSchemes()));
+  app.get("/encrypted-elections", async (c) => {
+    const p = page(c.req.query());
+    return json(c, await client.encryptedElections(p.offset, p.limit));
+  });
+  app.get("/encrypted-elections/:id", async (c) => json(c, await client.encryptedElection(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  app.get("/encrypted-elections/:id/public-key", async (c) => {
+    const key = await client.encryptedElectionPublicKey(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
+    return key ? c.json({ publicKey: key }) : c.json({ error: "public key not published yet" }, 404);
+  });
+  app.get("/encrypted-elections/:id/encrypted-sum", async (c) => json(c, await client.encryptedElectionSum(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  app.get("/encrypted-elections/:id/verify", async (c) => json(c, await client.verifyEncryptedResult(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  app.post("/typed-data/encrypted-ballot", async (c) => {
+    const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: sig.default("0x") }).parse(await c.req.json());
+    const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);
+    const gas = 500_000n + BigInt(Math.ceil((b.ballot.length / 2) * 40)); // calldata and log data for a large ballot
+    return json(c, await client.forwardRequestTypedData(b.voter as Address, client.deployment.encryptedElections, data, gas));
+  });
   app.get("/accounts/:account/allowance", async (c) => {
     const account = addr.parse(c.req.param("account")) as Address;
     return json(c, { account, canClaim: await client.canClaimAllowance(account) });

@@ -160,6 +160,24 @@ export const tools = [
     },
   }),
   tool({
+    name: "list_ballot_schemes",
+    description: "The ballot encryption schemes the organisation accepts (post-quantum LWE and hybrids), with status Active, Deprecated or Broken.",
+    input: z.object({}),
+    run: (c) => c.cryptoSchemes(),
+  }),
+  tool({
+    name: "list_encrypted_elections",
+    description: "Secret-ballot elections with post-quantum encrypted ballots, newest first: phase, scheme, turnout and, once decided, the totals.",
+    input: z.object(page),
+    run: (c, a) => c.encryptedElections(a.offset, a.limit),
+  }),
+  tool({
+    name: "verify_encrypted_result",
+    description: "Recompute an encrypted election's result from the public ballots and the trustees' partial decryptions, and compare it with the recorded result.",
+    input: z.object({ electionId: uint }),
+    run: (c, a) => c.verifyEncryptedResult(a.electionId),
+  }),
+  tool({
     name: "prepare_proposal_vote",
     description:
       "Prepare a vote on a proposal for the person to sign. Does NOT vote: returns a signature request the person must approve in their wallet. support: 0 against, 1 for, 2 abstain.",

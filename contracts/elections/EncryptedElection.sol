@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
+import {HistoryWriter} from "../core/HistoryWriter.sol";
+import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
+import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
+import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenStructureSnapshots.sol";
+import {CryptoSchemeRegistry} from "../crypto/CryptoSchemeRegistry.sol";
+import {IBallotVerifier} from "../crypto/IBallotVerifier.sol";
+
+/// @title EncryptedElection
+/// @notice Secret-ballot elections with post-quantum encrypted ballots (prototype of docs/encrypted-ballot-spec.md).
+///
+/// Flow: trustees run key generation off chain and the organiser creates the election with the joint public key's
+/// hash and a scheme from CryptoSchemeRegistry. Voters cast encrypted one-hot ballots (through the forwarder, so
+/// for free) and may re-vote; only the last ballot counts. The ballots are in the event log, so anyone can compute
+/// the encrypted weighted sum. After voting closes every trustee publishes a partial decryption, then submits the
+/// totals; when all agree, the result is final.
+///
+/// Prototype limits, to be closed by the proof layer: the voter's weight is public (taken from the snapshot, not
+/// hidden inside the ballot), the contract cannot check that a ballot is a valid one-hot vector unless the scheme
+/// has a verifier, and partial decryptions carry no proof of correctness.
+contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, HistoryWriter {
+    bytes32 public constant ORGANISER_ROLE = keccak256("ORGANISER_ROLE");
+    uint256 public constant BPS = 10_000;
+
+    enum Status {
+        None,
+        Active,
+        Decided,
+        Failed,
+        Canceled,
+        Disputed
+    }
+
+    enum FailReason {
+        None,
+        LowTurnout,
+        Tie,
+        DecryptionTimeout,
+        NoVotes
+    }
+
+    struct Config {
+        IHierarchyTokenStructureSnapshots electorate;
+        bytes32 contextId;
+        bytes32 schemeId;
+        bytes32 publicKeyHash;
+        uint64 start;
+        uint64 votingDuration;
+        uint64 decryptionDuration;
+        uint16 turnoutBps;
+        uint32 precision;
+    }
+
+    struct Election {
+        Config config;
+        Status status;
+        FailReason failReason;
+        uint64 snapshotBlock;
+        uint256 eligibleWeight;
+        uint256 castWeight;
+        uint256 castPoints;
+        uint32 partialsPublished;
+        uint32 resultsSubmitted;
+        bytes32 resultHash;
+        address winner;
+        string title;
+        string publicKeyURI;
+    }
+
+    CryptoSchemeRegistry public schemes;
+    uint256 public electionCount;
+    mapping(uint256 electionId => Election) private _elections;
+    mapping(uint256 electionId => address[]) private _candidates;
+    mapping(uint256 electionId => address[]) private _trustees;
+    mapping(uint256 electionId => mapping(address => bool)) public isTrustee;
+    mapping(uint256 electionId => address[]) private _voters;
+    mapping(uint256 electionId => mapping(address voter => bytes32)) public ballotHashOf;
+    mapping(uint256 electionId => mapping(address voter => uint256)) public pointsOf;
+    mapping(uint256 electionId => mapping(address trustee => bytes32)) public partialHashOf;
+    mapping(uint256 electionId => mapping(address trustee => bytes32)) public submittedResultOf;
+    mapping(uint256 electionId => uint256[]) private _totals;
+
+    event ElectionCreated(
+        uint256 indexed electionId,
+        bytes32 indexed contextId,
+        bytes32 indexed schemeId,
+        string title,
+        address[] candidates,
+        address[] trustees,
+        bytes32 publicKeyHash,
+        string publicKeyURI,
+        uint64 snapshotBlock,
+        uint256 eligibleWeight
+    );
+    /// @dev The joint public key goes on chain once, so voters need nothing but a node to encrypt.
+    event PublicKeyPublished(uint256 indexed electionId, bytes publicKey);
+    /// @dev The ballot itself is only in this event: anyone recomputes the encrypted sum from the log.
+    event BallotCast(
+        uint256 indexed electionId, address indexed voter, uint256 points, bytes32 ballotHash, bytes ballot
+    );
+    event PartialDecryptionPublished(
+        uint256 indexed electionId, address indexed trustee, bytes32 partialHash, bytes share
+    );
+    event ResultSubmitted(uint256 indexed electionId, address indexed trustee, bytes32 resultHash);
+    event ElectionDecided(uint256 indexed electionId, address indexed winner, uint256[] totals);
+    event ElectionFailed(uint256 indexed electionId, FailReason reason, uint256[] totals);
+    event ElectionDisputed(uint256 indexed electionId);
+    event ElectionCanceled(uint256 indexed electionId, bytes32 reasonHash);
+
+    error InvalidConfig();
+    error SchemeNotUsable(bytes32 schemeId);
+    error SchemeBroken(bytes32 schemeId);
+    error WrongScheme();
+    error NotActive();
+    error WrongPhase();
+    error NotEligible();
+    error NotTrustee();
+    error AlreadyPublished();
+    error InvalidProof();
+    error InvalidTotals();
+    error WrongPublicKey();
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {}
+
+    function initialize(address admin, CryptoSchemeRegistry registry) external initializer {
+        __Governed_init(admin);
+        _grantRole(ORGANISER_ROLE, admin);
+        schemes = registry;
+    }
+
+    function setHistoryIndex(address index) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setHistoryIndex(index);
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    function createElection(
+        Config calldata config,
+        address[] calldata candidates,
+        address[] calldata trustees,
+        string calldata title,
+        string calldata publicKeyURI
+    ) external onlyRole(ORGANISER_ROLE) returns (uint256 electionId) {
+        if (
+            address(config.electorate) == address(0) || candidates.length < 2 || trustees.length == 0
+                || config.votingDuration == 0 || config.decryptionDuration == 0 || config.turnoutBps > BPS
+                || config.precision == 0 || config.publicKeyHash == bytes32(0) || config.start < block.timestamp
+        ) revert InvalidConfig();
+        if (!schemes.isUsableForNewElections(config.schemeId)) revert SchemeNotUsable(config.schemeId);
+
+        uint64 snapshot = uint64(block.number - 1);
+        uint256 eligible = config.electorate.totalVotingWeightAt(config.contextId, snapshot);
+        if (eligible == 0) revert InvalidConfig();
+
+        electionId = ++electionCount;
+        Election storage e = _elections[electionId];
+        e.config = config;
+        e.status = Status.Active;
+        e.snapshotBlock = snapshot;
+        e.eligibleWeight = eligible;
+        e.title = title;
+        e.publicKeyURI = publicKeyURI;
+        _candidates[electionId] = candidates;
+        for (uint256 i = 0; i < trustees.length; ++i) {
+            if (trustees[i] == address(0) || isTrustee[electionId][trustees[i]]) revert InvalidConfig();
+            isTrustee[electionId][trustees[i]] = true;
+        }
+        _trustees[electionId] = trustees;
+        emit ElectionCreated(
+            electionId,
+            config.contextId,
+            config.schemeId,
+            title,
+            candidates,
+            trustees,
+            config.publicKeyHash,
+            publicKeyURI,
+            snapshot,
+            eligible
+        );
+        _logHistory(
+            keccak256("election.created"), bytes32(electionId), config.schemeId, _keys1(_unitKey(config.contextId))
+        );
+    }
+
+    /// @notice Puts the joint public key in the log. Anyone may call it; the key must match the hash fixed at creation.
+    function publishPublicKey(uint256 electionId, bytes calldata publicKey) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (keccak256(publicKey) != e.config.publicKeyHash) revert WrongPublicKey();
+        emit PublicKeyPublished(electionId, publicKey);
+    }
+
+    /// @notice Stop an election, for example because its scheme was found broken. Re-run it with a new scheme.
+    function cancel(uint256 electionId, bytes32 reasonHash) external onlyRole(ORGANISER_ROLE) {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        e.status = Status.Canceled;
+        emit ElectionCanceled(electionId, reasonHash);
+    }
+
+    // ------------------------------------------------------------------ voting
+
+    /// @param ballot the envelope from @universitas/pqballot: it names the scheme, which must be the election's
+    /// @param proof validity proof for the scheme's verifier; empty while the scheme has none
+    function castBallot(uint256 electionId, bytes calldata ballot, bytes calldata proof) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (block.timestamp < e.config.start || block.timestamp > e.config.start + e.config.votingDuration) {
+            revert WrongPhase();
+        }
+        bytes32 schemeId = e.config.schemeId;
+        if (schemes.statusOf(schemeId) == CryptoSchemeRegistry.Status.Broken) revert SchemeBroken(schemeId);
+        if (ballotSchemeId(ballot) != schemeId) revert WrongScheme();
+
+        address voter = _msgSender();
+        bytes32 h = keccak256(ballot);
+        address verifier = schemes.scheme(schemeId).verifier;
+        if (verifier != address(0) && !IBallotVerifier(verifier).verifyBallot(electionId, voter, h, proof)) {
+            revert InvalidProof();
+        }
+
+        uint256 points;
+        if (ballotHashOf[electionId][voter] == bytes32(0)) {
+            uint256 weight = e.config.electorate.memberVotingWeightAt(voter, e.config.contextId, e.snapshotBlock);
+            if (weight == 0) revert NotEligible();
+            points = (weight * e.config.precision) / e.eligibleWeight;
+            pointsOf[electionId][voter] = points;
+            e.castWeight += weight;
+            e.castPoints += points;
+            _voters[electionId].push(voter);
+        } else {
+            points = pointsOf[electionId][voter]; // a re-vote replaces the earlier ballot
+        }
+        ballotHashOf[electionId][voter] = h;
+        emit BallotCast(electionId, voter, points, h, ballot);
+        _logHistory(keccak256("election.voted"), bytes32(electionId), h, _keys1(_accountKey(voter)));
+    }
+
+    // ------------------------------------------------------------------ counting
+
+    function publishPartialDecryption(uint256 electionId, bytes calldata share) external {
+        Election storage e = _elections[electionId];
+        _requireDecryptionPhase(e);
+        address trustee = _msgSender();
+        if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (partialHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+        bytes32 h = keccak256(share);
+        partialHashOf[electionId][trustee] = h;
+        e.partialsPublished += 1;
+        emit PartialDecryptionPublished(electionId, trustee, h, share);
+    }
+
+    /// @notice Each trustee recomputes the totals from the public ballots and partial decryptions and submits them.
+    /// When every trustee agrees, the result is final; any disagreement marks the election as disputed.
+    function submitResult(uint256 electionId, uint256[] calldata totals) external {
+        Election storage e = _elections[electionId];
+        _requireDecryptionPhase(e);
+        address trustee = _msgSender();
+        if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (submittedResultOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+        if (e.partialsPublished != _trustees[electionId].length) revert WrongPhase();
+        if (totals.length != _candidates[electionId].length) revert InvalidTotals();
+        uint256 sum;
+        for (uint256 i = 0; i < totals.length; ++i) {
+            sum += totals[i];
+        }
+        if (sum > e.castPoints) revert InvalidTotals();
+
+        bytes32 h = keccak256(abi.encode(totals));
+        submittedResultOf[electionId][trustee] = h;
+        emit ResultSubmitted(electionId, trustee, h);
+        if (e.resultsSubmitted == 0) {
+            e.resultHash = h;
+        } else if (e.resultHash != h) {
+            e.status = Status.Disputed;
+            emit ElectionDisputed(electionId);
+            return;
+        }
+        e.resultsSubmitted += 1;
+        if (e.resultsSubmitted == _trustees[electionId].length) _decide(electionId, e, totals);
+    }
+
+    /// @notice Anyone may close an election whose trustees did not finish decrypting in time.
+    function failDecryptionTimeout(uint256 electionId) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (block.timestamp <= e.config.start + e.config.votingDuration + e.config.decryptionDuration) {
+            revert WrongPhase();
+        }
+        e.status = Status.Failed;
+        e.failReason = FailReason.DecryptionTimeout;
+        emit ElectionFailed(electionId, FailReason.DecryptionTimeout, new uint256[](0));
+    }
+
+    function _decide(uint256 electionId, Election storage e, uint256[] calldata totals) internal {
+        _totals[electionId] = totals;
+        if (e.castWeight * BPS < e.eligibleWeight * e.config.turnoutBps) {
+            return _fail(electionId, e, FailReason.LowTurnout, totals);
+        }
+        uint256 best;
+        uint256 bestIndex;
+        bool tie;
+        for (uint256 i = 0; i < totals.length; ++i) {
+            if (totals[i] > best) {
+                best = totals[i];
+                bestIndex = i;
+                tie = false;
+            } else if (totals[i] == best) {
+                tie = true;
+            }
+        }
+        if (best == 0) return _fail(electionId, e, FailReason.NoVotes, totals);
+        if (tie) return _fail(electionId, e, FailReason.Tie, totals);
+        e.status = Status.Decided;
+        e.winner = _candidates[electionId][bestIndex];
+        emit ElectionDecided(electionId, e.winner, totals);
+        _logHistory(
+            keccak256("election.decided"),
+            bytes32(electionId),
+            bytes32(uint256(uint160(e.winner))),
+            _keys1(_unitKey(e.config.contextId))
+        );
+    }
+
+    function _fail(uint256 electionId, Election storage e, FailReason reason, uint256[] calldata totals) internal {
+        e.status = Status.Failed;
+        e.failReason = reason;
+        emit ElectionFailed(electionId, reason, totals);
+        _logHistory(
+            keccak256("election.failed"),
+            bytes32(electionId),
+            bytes32(uint256(reason)),
+            _keys1(_unitKey(e.config.contextId))
+        );
+    }
+
+    function _requireDecryptionPhase(Election storage e) internal view {
+        if (e.status != Status.Active) revert NotActive();
+        uint256 end = e.config.start + e.config.votingDuration;
+        if (block.timestamp <= end || block.timestamp > end + e.config.decryptionDuration) revert WrongPhase();
+    }
+
+    // ------------------------------------------------------------------ views
+
+    /// @notice keccak256 of the scheme name inside a ballot envelope: pack(["UVB1", schemeName, ciphertext]),
+    /// where pack is a big-endian uint32 part count followed by (uint32 length, bytes) parts.
+    function ballotSchemeId(bytes calldata ballot) public pure returns (bytes32) {
+        if (ballot.length < 16 || uint32(bytes4(ballot[0:4])) != 3 || uint32(bytes4(ballot[4:8])) != 4) {
+            return bytes32(0);
+        }
+        if (bytes4(ballot[8:12]) != bytes4("UVB1")) return bytes32(0);
+        uint256 len = uint32(bytes4(ballot[12:16]));
+        if (ballot.length < 16 + len) return bytes32(0);
+        return keccak256(ballot[16:16 + len]);
+    }
+
+    function getElection(uint256 electionId) external view returns (Election memory) {
+        return _elections[electionId];
+    }
+
+    function candidatesOf(uint256 electionId) external view returns (address[] memory) {
+        return _candidates[electionId];
+    }
+
+    function trusteesOf(uint256 electionId) external view returns (address[] memory) {
+        return _trustees[electionId];
+    }
+
+    function voterCount(uint256 electionId) external view returns (uint256) {
+        return _voters[electionId].length;
+    }
+
+    /// @notice The counted ballot set: each voter's latest ballot hash and weight in points.
+    function votersPage(uint256 electionId, uint256 offset, uint256 limit)
+        external
+        view
+        returns (address[] memory voters, bytes32[] memory ballotHashes, uint256[] memory points)
+    {
+        address[] storage all = _voters[electionId];
+        uint256 n = offset >= all.length ? 0 : (all.length - offset < limit ? all.length - offset : limit);
+        voters = new address[](n);
+        ballotHashes = new bytes32[](n);
+        points = new uint256[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            address v = all[offset + i];
+            voters[i] = v;
+            ballotHashes[i] = ballotHashOf[electionId][v];
+            points[i] = pointsOf[electionId][v];
+        }
+    }
+
+    function totalsOf(uint256 electionId) external view returns (uint256[] memory) {
+        return _totals[electionId];
+    }
+
+    function _msgSender() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (address) {
+        return ERC2771ContextUpgradeable._msgSender();
+    }
+
+    function _msgData() internal view override(ContextUpgradeable, ERC2771ContextUpgradeable) returns (bytes calldata) {
+        return ERC2771ContextUpgradeable._msgData();
+    }
+
+    function _contextSuffixLength()
+        internal
+        view
+        override(ContextUpgradeable, ERC2771ContextUpgradeable)
+        returns (uint256)
+    {
+        return ERC2771ContextUpgradeable._contextSuffixLength();
+    }
+}

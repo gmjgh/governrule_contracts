@@ -1,0 +1,248 @@
+// Crypto agility: every ballot names its scheme, and schemes are looked up in a registry. A new scheme (bigger
+// parameters, another assumption, or a hybrid of two) is added by registering it here and, on chain, in
+// CryptoSchemeRegistry by a governance vote. Elections pin the scheme they were created with.
+import { keccak_256 } from "@noble/hashes/sha3";
+import * as lwe from "./lwe.js";
+import { pack, unpack, utf8, fromUtf8, hex } from "./container.js";
+import { mod, randomBytes } from "./math.js";
+
+export interface DecryptResult {
+  values: bigint[];
+  /** Bits of noise left in the worst slot, and the bits available before decryption fails. */
+  noiseBits: number;
+  budgetBits: number;
+}
+
+export interface BallotScheme {
+  readonly id: string;
+  /** Every total must stay below this. */
+  readonly plaintextModulus: bigint;
+  /** Canonical description; its keccak256 is the paramsHash stored on chain. */
+  describe(): Record<string, unknown>;
+  /** Public randomness all trustees of one election share (for LWE, the seed of the matrix A). */
+  newSetup(): Uint8Array;
+  keygenShare(setup: Uint8Array, slots: number): { secret: Uint8Array; public: Uint8Array };
+  combinePublicShares(shares: readonly Uint8Array[]): Uint8Array;
+  encrypt(publicKey: Uint8Array, plaintext: readonly bigint[]): Uint8Array;
+  /** Sum of weight * ciphertext over all ballots. */
+  tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]): Uint8Array;
+  partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array): Uint8Array;
+  combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]): DecryptResult;
+}
+
+export function paramsHash(scheme: BallotScheme): `0x${string}` {
+  return hex(keccak_256(utf8(canonicalJson(scheme.describe()))));
+}
+
+export function schemeIdHash(id: string): `0x${string}` {
+  return hex(keccak_256(utf8(id)));
+}
+
+function canonicalJson(v: unknown): string {
+  if (typeof v === "bigint") return JSON.stringify(v.toString());
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+// ---------------------------------------------------------------- LWE
+
+export class LweScheme implements BallotScheme {
+  readonly id: string;
+  readonly plaintextModulus: bigint;
+  constructor(readonly params: lwe.LweParams) {
+    this.id = `lwe-regev-v1:${params.name}`;
+    this.plaintextModulus = params.t;
+  }
+  describe() {
+    const { n, q, t, etaS, etaE, floodBits, insecure } = this.params;
+    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, insecure: Boolean(insecure) };
+  }
+  newSetup() {
+    return lwe.newSeed();
+  }
+  keygenShare(setup: Uint8Array, slots: number) {
+    const k = lwe.keygenShare(this.params, setup, slots);
+    return { secret: lwe.encodeSecretShare(k.secret), public: lwe.encodePublicKey(this.params, k.public) };
+  }
+  combinePublicShares(shares: readonly Uint8Array[]) {
+    return lwe.encodePublicKey(this.params, lwe.combinePublicShares(this.params, shares.map((s) => lwe.decodePublicKey(this.params, s))));
+  }
+  encrypt(publicKey: Uint8Array, plaintext: readonly bigint[]) {
+    return lwe.encodeCiphertext(this.params, lwe.encrypt(this.params, lwe.decodePublicKey(this.params, publicKey), plaintext));
+  }
+  tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]) {
+    let acc: lwe.LweCiphertext | null = null;
+    for (const b of ballots) acc = lwe.addScaled(this.params, acc, lwe.decodeCiphertext(this.params, b.ciphertext), b.weight);
+    if (!acc) throw new Error("no ballots");
+    return lwe.encodeCiphertext(this.params, acc);
+  }
+  partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array) {
+    const share = lwe.decodeSecretShare(secret);
+    return lwe.encodePartial(this.params, lwe.partialDecrypt(this.params, share, lwe.decodeCiphertext(this.params, encryptedSum)));
+  }
+  combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]) {
+    const ct = lwe.decodeCiphertext(this.params, encryptedSum);
+    return lwe.combine(this.params, ct, partials.map((p) => lwe.decodePartial(this.params, p, ct.c2.length)));
+  }
+}
+
+// ---------------------------------------------------------------- hybrid
+
+/**
+ * Splits every vote into two random shares, m = m1 + m2 (mod t), and encrypts m1 with one scheme and m2 with the
+ * other. Each share alone is uniformly random, so learning a vote needs breaking both schemes. This is the
+ * defence for ballots that stay on a public chain forever: if one scheme is broken later, the other still hides
+ * the votes. Both schemes must use the same plaintext modulus.
+ */
+export class HybridScheme implements BallotScheme {
+  readonly id: string;
+  readonly plaintextModulus: bigint;
+  constructor(readonly first: BallotScheme, readonly second: BallotScheme) {
+    if (first.plaintextModulus !== second.plaintextModulus) throw new Error("hybrid parts need the same plaintext modulus");
+    this.id = `hybrid(${first.id}+${second.id})`;
+    this.plaintextModulus = first.plaintextModulus;
+  }
+  describe() {
+    return { family: "hybrid-additive-split", version: 1, parts: [this.first.describe(), this.second.describe()] };
+  }
+  newSetup() {
+    return pack([this.first.newSetup(), this.second.newSetup()]);
+  }
+  keygenShare(setup: Uint8Array, slots: number) {
+    const [a, b] = unpack(setup);
+    const ka = this.first.keygenShare(a, slots);
+    const kb = this.second.keygenShare(b, slots);
+    return { secret: pack([ka.secret, kb.secret]), public: pack([ka.public, kb.public]) };
+  }
+  combinePublicShares(shares: readonly Uint8Array[]) {
+    const split = shares.map(unpack);
+    return pack([this.first.combinePublicShares(split.map((s) => s[0])), this.second.combinePublicShares(split.map((s) => s[1]))]);
+  }
+  encrypt(publicKey: Uint8Array, plaintext: readonly bigint[]) {
+    const [pa, pb] = unpack(publicKey);
+    const t = this.plaintextModulus;
+    const share1 = plaintext.map(() => uniformBelow(t));
+    const share2 = plaintext.map((m, i) => mod(m - share1[i], t));
+    return pack([this.first.encrypt(pa, share1), this.second.encrypt(pb, share2)]);
+  }
+  tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]) {
+    const split = ballots.map((b) => ({ parts: unpack(b.ciphertext), weight: b.weight }));
+    return pack([
+      this.first.tally(split.map((s) => ({ ciphertext: s.parts[0], weight: s.weight }))),
+      this.second.tally(split.map((s) => ({ ciphertext: s.parts[1], weight: s.weight }))),
+    ]);
+  }
+  partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array) {
+    const [sa, sb] = unpack(secret);
+    const [ca, cb] = unpack(encryptedSum);
+    return pack([this.first.partialDecrypt(sa, ca), this.second.partialDecrypt(sb, cb)]);
+  }
+  combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]) {
+    const [ca, cb] = unpack(encryptedSum);
+    const split = partials.map(unpack);
+    const a = this.first.combine(ca, split.map((p) => p[0]));
+    const b = this.second.combine(cb, split.map((p) => p[1]));
+    return {
+      values: a.values.map((v, i) => mod(v + b.values[i], this.plaintextModulus)),
+      // report the part with less noise margin left
+      ...(a.budgetBits - a.noiseBits <= b.budgetBits - b.noiseBits
+        ? { noiseBits: a.noiseBits, budgetBits: a.budgetBits }
+        : { noiseBits: b.noiseBits, budgetBits: b.budgetBits }),
+    };
+  }
+}
+
+function uniformBelow(t: bigint): bigint {
+  const bytes = Math.ceil(t.toString(2).length / 8) + 8;
+  let v = 0n;
+  for (const x of randomBytes(bytes)) v = (v << 8n) | BigInt(x);
+  return v % t;
+}
+
+// ---------------------------------------------------------------- parameter sets and registry
+
+// Totals up to 1,048,575 weight points (precision P = 10^6 fits). Every q below is a prime with q = 1 (mod t), so
+// plaintext sums that wrap around t decode cleanly, which the hybrid scheme relies on.
+const T = 1n << 20n;
+
+export const LWE_PARAMS = {
+  /** Tiny and fast. Only for tests: offers no security. */
+  dev: { name: "dev-n128", n: 128, q: 2305843009211596801n /* 2^61 - 2^21 + 1 */, t: T, etaS: 1, etaE: 2, floodBits: 30, insecure: true, note: "Test parameters, no security." },
+  /**
+   * n = 2048, log q = 54: about 128-bit classical security for small secrets according to the Homomorphic
+   * Encryption Standard tables, slightly less against quantum attacks. Noise flooding has only a few bits of slack.
+   */
+  n2048: {
+    name: "n2048-q54",
+    n: 2048,
+    q: 18014398492704769n, // 2^54 - 2^24 + 1, prime, = 1 mod 2^20
+    t: T,
+    etaS: 1,
+    etaE: 21,
+    floodBits: 26,
+    note: "Candidate. Flooding leaves only a few bits of statistical hiding over the tally noise; confirm security with the lattice estimator.",
+  },
+  /** n = 4096, log q = 100: within the HE Standard's quantum 128-bit bound, and room for 64-bit noise flooding. */
+  n4096: {
+    name: "n4096-q100",
+    n: 4096,
+    q: 1267650600228229401496702156801n, // 2^100 - 2^20 + 1, prime, = 1 mod 2^20
+    t: T,
+    etaS: 1,
+    etaE: 21,
+    floodBits: 64,
+    note: "Candidate default. Confirm with the lattice estimator for plain LWE with these distributions.",
+  },
+} satisfies Record<string, lwe.LweParams>;
+
+const registry = new Map<string, BallotScheme>();
+
+export function registerScheme(scheme: BallotScheme): BallotScheme {
+  registry.set(scheme.id, scheme);
+  return scheme;
+}
+
+export function getScheme(id: string): BallotScheme {
+  const s = registry.get(id);
+  if (!s) throw new Error(`unknown ballot scheme: ${id}`);
+  return s;
+}
+
+export function listSchemes() {
+  return [...registry.values()].map((s) => ({ id: s.id, idHash: schemeIdHash(s.id), paramsHash: paramsHash(s), description: s.describe() }));
+}
+
+export const schemes = {
+  dev: registerScheme(new LweScheme(LWE_PARAMS.dev)),
+  n2048: registerScheme(new LweScheme(LWE_PARAMS.n2048)),
+  n4096: registerScheme(new LweScheme(LWE_PARAMS.n4096)),
+};
+export const hybridSchemes = {
+  /** Two independent dev keys: for testing the hybrid path only. */
+  dev: registerScheme(new HybridScheme(schemes.dev, new LweScheme({ ...LWE_PARAMS.dev, name: "dev-n96", n: 96 }))),
+  /** The candidate production default: votes split across two independent LWE instances. */
+  n4096n2048: registerScheme(new HybridScheme(schemes.n4096, schemes.n2048)),
+};
+
+// ---------------------------------------------------------------- envelopes
+
+const MAGIC = utf8("UVB1");
+
+/** A ballot as it goes on chain: magic, scheme id, ciphertext. */
+export function encodeBallot(schemeId: string, ciphertext: Uint8Array) {
+  return pack([MAGIC, utf8(schemeId), ciphertext]);
+}
+
+export function decodeBallot(bytes: Uint8Array) {
+  const [magic, id, ciphertext] = unpack(bytes);
+  if (fromUtf8(magic) !== "UVB1") throw new Error("not a Universitas ballot");
+  return { schemeId: fromUtf8(id), ciphertext };
+}
+
+export { fromUtf8, utf8 };

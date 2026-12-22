@@ -11,3 +11,5 @@ export { ValidatorRegistryAbi } from "./ValidatorRegistry.js";
 export { ERC2771ForwarderAbi } from "./ERC2771Forwarder.js";
 export { HistoryIndexAbi } from "./HistoryIndex.js";
 export { UCreditTreasuryAbi } from "./UCreditTreasury.js";
+export { CryptoSchemeRegistryAbi } from "./CryptoSchemeRegistry.js";
+export { EncryptedElectionAbi } from "./EncryptedElection.js";

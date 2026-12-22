@@ -1,7 +1,9 @@
 {
   "chainId": 31337,
+  "cryptoSchemes": "0x322813Fd9A801c5507c9de605d63CEA4f2CE6c44",
   "deployedAtBlock": 0,
   "elections": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+  "encryptedElections": "0x4A679253410272dd5232B3Ff7cF5dbB88f295319",
   "forwarder": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
   "gasExemptionRegistry": "0x959922bE3CAee4b8Cd9a407cc3ac1C251C2007B1",
   "hierarchyVoting": "0x0165878A594ca255338adfa4d48449f69242Eb8F",

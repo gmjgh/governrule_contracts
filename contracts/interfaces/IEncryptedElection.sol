@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-/// @notice Draft interface for the weighted encrypted ballot (docs/encrypted-ballot-spec.md). Not implemented yet.
+/// @notice Target interface of the full design (docs/encrypted-ballot-spec.md, sections 5 and 8), with private weights
+/// and Merkle-leaf registration. The working prototype is contracts/elections/EncryptedElection.sol.
 interface IEncryptedElection {
     event LeafRegistered(uint256 indexed electionId, bytes32 leaf);
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier);

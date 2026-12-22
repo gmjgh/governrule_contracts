@@ -17,6 +17,8 @@ const contracts = {
   ERC2771Forwarder: "ERC2771Forwarder.sol",
   HistoryIndex: "HistoryIndex.sol",
   UCreditTreasury: "UCreditTreasury.sol",
+  CryptoSchemeRegistry: "CryptoSchemeRegistry.sol",
+  EncryptedElection: "EncryptedElection.sol",
 };
 
 const outDir = join(process.cwd(), "packages/sdk/src/abis");

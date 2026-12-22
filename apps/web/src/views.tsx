@@ -4,6 +4,7 @@ import { keccak256, encodeAbiParameters, toHex, formatEther } from "viem";
 import { api, post, BASE } from "./api";
 import { t, kindName, historyKinds, type Lang } from "./i18n";
 import { signTyped, type Wallet } from "./wallet";
+import { castBallot, getScheme, hex as toHexBytes, fromHex } from "@universitas/pqballot";
 
 const short = (a?: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
 const pct = (part: string | number, whole: string | number) =>
@@ -158,6 +159,69 @@ export function Elections({ lang, wallet }: { lang: Lang; wallet: Wallet | null 
           ))}
           {e.status === "Active" && Number(e.config.mode) === 1 && (
             <button onClick={() => reveal(e)}>{t(lang, "reveal")}</button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function EncryptedElections({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
+  const { data, error, reload } = useLoad<{ items: any[] }>("/encrypted-elections");
+  const [status, setStatus] = useState("");
+  const [checks, setChecks] = useState<Record<string, any>>({});
+  async function vote(e: any, choice: number) {
+    if (!wallet) return setStatus(t(lang, "needsWallet"));
+    try {
+      setStatus(t(lang, "encrypting"));
+      const key = await api(`/encrypted-elections/${e.id}/public-key`).catch(() => null);
+      if (!key) return setStatus(t(lang, "noKeyYet"));
+      await new Promise((r) => setTimeout(r, 30)); // let the status message paint before the heavy work
+      const ballot = toHexBytes(castBallot(getScheme(e.scheme.name), fromHex(key.publicKey), e.candidates.length, choice));
+      const typed = await post("/typed-data/encrypted-ballot", { electionId: e.id, voter: wallet.address, ballot });
+      const signature = await signTyped(wallet, typed);
+      const tx = await post("/relay/forward", { request: typed.message, signature });
+      setStatus(`✓ ${t(lang, "ballotSent")} ${short(tx.transactionHash)}`);
+      reload();
+    } catch (err: any) {
+      setStatus(err.message);
+    }
+  }
+  async function check(id: string) {
+    try {
+      setChecks({ ...checks, [id]: await api(`/encrypted-elections/${id}/verify`) });
+    } catch (err: any) {
+      setStatus(err.message);
+    }
+  }
+  if (error) return <p className="error">{error}</p>;
+  if (!data || data.items.length === 0) return null;
+  return (
+    <div>
+      <h2>{t(lang, "encrypted")}</h2>
+      <p className="muted">{t(lang, "encryptedHint")}</p>
+      {status && <p className="status">{status}</p>}
+      {data.items.map((e) => (
+        <div className="card" key={e.id}>
+          <h3>{e.title}</h3>
+          <p className="muted">
+            {t(lang, "phase")}: {e.phase} · {t(lang, "turnout")}: {pct(e.castWeight, e.eligibleWeight)} · {e.voterCount} {t(lang, "ballotsCast")} · {t(lang, "scheme")}: {e.scheme.name} ({e.scheme.status})
+          </p>
+          {e.candidates.map((c: string, i: number) => (
+            <div className="row" key={c}>
+              <span className="grow">
+                {short(c)}
+                {e.totals.length > 0 && ` · ${pct(e.totals[i], e.castPoints)}`}
+                {e.winner === c && ` · ${t(lang, "winner")}`}
+              </span>
+              {e.phase === "Voting" && <button onClick={() => vote(e, i)}>{t(lang, "voteCandidate")}</button>}
+            </div>
+          ))}
+          {e.partialsPublished === e.trustees.length && (
+            <div className="row">
+              <button onClick={() => check(e.id)}>{t(lang, "verifyResult")}</button>
+              {checks[e.id] && <span>{checks[e.id].checksPassed && checks[e.id].matchesRecorded !== false ? t(lang, "resultMatches") : t(lang, "resultDiffers")}</span>}
+            </div>
           )}
         </div>
       ))}

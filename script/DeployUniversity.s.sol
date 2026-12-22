@@ -15,6 +15,8 @@ import {MandateRegistry} from "../contracts/modules/MandateRegistry.sol";
 import {IdentityRegistry} from "../contracts/modules/IdentityRegistry.sol";
 import {UCreditTreasury} from "../contracts/modules/UCreditTreasury.sol";
 import {HistoryIndex} from "../contracts/core/HistoryIndex.sol";
+import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol";
+import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
@@ -33,6 +35,8 @@ contract DeployUniversity is Script {
     IdentityRegistry internal identity;
     UCreditTreasury internal treasury;
     HistoryIndex internal history;
+    CryptoSchemeRegistry internal cryptoSchemes;
+    EncryptedElection internal encryptedElections;
     GasExemptionRegistry internal gas;
     ValidatorRegistry internal validators;
 
@@ -42,9 +46,11 @@ contract DeployUniversity is Script {
         _deployCore(admin);
         _deployModules(admin);
         _deployHistoryAndTreasury(admin);
+        _deployEncryptedElections(admin);
         _register();
         _configure();
         _configureHistoryAndTreasury();
+        _configureEncryptedElections();
         vm.stopBroadcast();
         _log();
         _write();
@@ -66,6 +72,8 @@ contract DeployUniversity is Script {
         vm.serializeAddress(k, "identity", address(identity));
         vm.serializeAddress(k, "history", address(history));
         vm.serializeAddress(k, "treasury", address(treasury));
+        vm.serializeAddress(k, "cryptoSchemes", address(cryptoSchemes));
+        vm.serializeAddress(k, "encryptedElections", address(encryptedElections));
         vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
         string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
@@ -116,6 +124,8 @@ contract DeployUniversity is Script {
         modules.setModule(keccak256("identity"), address(identity), "identity", "");
         modules.setModule(keccak256("history"), address(history), "history", "");
         modules.setModule(keccak256("treasury"), address(treasury), "treasury", "");
+        modules.setModule(keccak256("crypto.schemes"), address(cryptoSchemes), "crypto", "");
+        modules.setModule(keccak256("elections.encrypted"), address(encryptedElections), "elections-encrypted", "");
         modules.setModule(keccak256("chain.gas-exemptions"), address(gas), "chain", "");
         modules.setModule(keccak256("chain.validators"), address(validators), "chain", "");
     }
@@ -219,6 +229,52 @@ contract DeployUniversity is Script {
         }
     }
 
+    /// @dev Post-quantum encrypted elections and the registry of ballot encryption schemes.
+    function _deployEncryptedElections(address admin) internal {
+        cryptoSchemes = CryptoSchemeRegistry(
+            _proxy(address(new CryptoSchemeRegistry()), abi.encodeCall(CryptoSchemeRegistry.initialize, (admin)))
+        );
+        encryptedElections = EncryptedElection(
+            _proxy(
+                address(new EncryptedElection(address(forwarder))),
+                abi.encodeCall(EncryptedElection.initialize, (admin, cryptoSchemes))
+            )
+        );
+    }
+
+    /// @dev paramsHash values come from @universitas/pqballot (listSchemes); a package test checks they match.
+    function _configureEncryptedElections() internal {
+        cryptoSchemes.addScheme(
+            "lwe-regev-v1:n4096-q100",
+            0x9f6e723f2dd6c4a0d79950fdb33cf3d7edc7d0a63514cb619e90669847ea1dff,
+            address(0),
+            "docs/encrypted-ballot-spec.md"
+        );
+        cryptoSchemes.addScheme(
+            "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n2048-q54)",
+            0x34c9fc81b6ff6212b8a14a6d4c260ae7d56105edbeefb005345bdcca180e7030,
+            address(0),
+            "docs/encrypted-ballot-spec.md"
+        );
+        if (block.chainid == 31337) {
+            // Test-only schemes, fast enough for the devnet; never registered on a real network.
+            cryptoSchemes.addScheme(
+                "lwe-regev-v1:dev-n128",
+                0xbb0f4dc59e08b0c8efb1a46db36ecca65a4467bbc51b46f85cd0991e03ee460e,
+                address(0),
+                "INSECURE test parameters"
+            );
+            cryptoSchemes.addScheme(
+                "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)",
+                0x563f999414d0e46dfcf29e476d21c7c7d07c6d6fc35b1560e5e2daea66d3a271,
+                address(0),
+                "INSECURE test parameters"
+            );
+        }
+        history.grantRole(history.WRITER_ROLE(), address(encryptedElections));
+        encryptedElections.setHistoryIndex(address(history));
+    }
+
     function _log() internal view {
         console2.log("moduleRegistry", address(modules));
         console2.log("forwarder", address(forwarder));
@@ -230,6 +286,8 @@ contract DeployUniversity is Script {
         console2.log("identity", address(identity));
         console2.log("history", address(history));
         console2.log("treasury", address(treasury));
+        console2.log("cryptoSchemes", address(cryptoSchemes));
+        console2.log("encryptedElections", address(encryptedElections));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");

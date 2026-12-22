@@ -1,0 +1,24 @@
+{
+  "name": "@universitas/pqballot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Post-quantum encrypted ballots for Universitas: additively homomorphic LWE encryption, trustee decryption, hybrid schemes and a registry so the scheme can be replaced.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "bench": "tsx src/bench.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
