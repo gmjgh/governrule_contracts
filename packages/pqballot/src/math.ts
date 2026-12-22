@@ -43,16 +43,36 @@ export function sampleCbd(count: number, eta: number): Int32Array {
   return out;
 }
 
-/** Uniform integer in [-bound, bound], for noise flooding in partial decryptions. */
+/**
+ * Noise for flooding partial decryptions: a rounded Gaussian with sigma = 2^(boundBits - 2), cut at |f| <= 2^boundBits
+ * (four sigma). A Gaussian, not a uniform distribution, because the Rényi-divergence argument for the protocol's
+ * small flooding margin is stated for Gaussian flooding (docs/encrypted-ballot-spec.md, section 13.5).
+ * The Gaussian comes from Box-Muller in double precision; below 2^30 * sigma-units it is filled with uniform bits.
+ */
 export function sampleFlood(count: number, boundBits: number): bigint[] {
-  const bytes = Math.ceil((boundBits + 1) / 8) + 8;
-  const span = (1n << BigInt(boundBits + 1)) + 1n;
+  const s = boundBits - 2;
+  const bound = 1n << BigInt(boundBits);
   const out: bigint[] = [];
-  for (let i = 0; i < count; i++) {
-    const b = randomBytes(bytes);
-    let v = 0n;
-    for (const x of b) v = (v << 8n) | BigInt(x);
-    out.push((v % span) - (1n << BigInt(boundBits)));
+  const unit = () => {
+    const b = randomBytes(8);
+    // 53 random bits in (0, 1]
+    const hi = ((b[0] << 21) | (b[1] << 13) | (b[2] << 5) | (b[3] >> 3)) >>> 0;
+    const lo = ((b[4] << 16) | (b[5] << 8) | b[6]) >>> 0;
+    return (hi * 2 ** 24 + lo + 1) / 2 ** 53;
+  };
+  while (out.length < count) {
+    const z = Math.sqrt(-2 * Math.log(unit())) * Math.cos(2 * Math.PI * unit());
+    let f: bigint;
+    if (s <= 30) {
+      f = BigInt(Math.round(z * 2 ** s));
+    } else {
+      const shift = BigInt(s - 30);
+      let low = 0n;
+      for (const x of randomBytes(Math.ceil((s - 30) / 8) + 1)) low = (low << 8n) | BigInt(x);
+      low %= 1n << shift;
+      f = (BigInt(Math.round(z * 2 ** 30)) << shift) + low - (1n << (shift - 1n));
+    }
+    if (f <= bound && f >= -bound) out.push(f);
   }
   return out;
 }

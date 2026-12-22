@@ -246,13 +246,13 @@ contract DeployUniversity is Script {
     function _configureEncryptedElections() internal {
         cryptoSchemes.addScheme(
             "lwe-regev-v1:n4096-q100",
-            0x9f6e723f2dd6c4a0d79950fdb33cf3d7edc7d0a63514cb619e90669847ea1dff,
+            0xd67ab2e77064573310e7f63663bd039ecd7755d46b8508823e8af412e89df9dc,
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
         cryptoSchemes.addScheme(
             "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n2048-q54)",
-            0x34c9fc81b6ff6212b8a14a6d4c260ae7d56105edbeefb005345bdcca180e7030,
+            0x5451b96e8f81c14ada731c53ee950bdd9bd753c042a33a1a1d389818c1e992e2,
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
@@ -260,27 +260,27 @@ contract DeployUniversity is Script {
         // it today; a Besu precompile and an IBallotVerifier will check it in consensus.
         cryptoSchemes.addScheme(
             "lwe-regev-v1:n4096-goldilocks",
-            0xcef56ac3d089559bf6edb2878fdc6c6c13f10b90d133dcede9c9f36829e80588,
+            0x14c480b0ddf29711cf7011938ea47a04f41aad95693524a28bbe240f726203ac,
             address(0),
             "docs/encrypted-ballot-spec.md#13"
         );
         if (block.chainid == 31337) {
             cryptoSchemes.addScheme(
                 "lwe-regev-v1:dev-goldilocks-n64",
-                0x315768a5602725474e1c5f24149c5c755814f88af53b9fcbeed92982d1714592,
+                0xe6290ec8d92341c057ab3d050828215b7b7e46ac26a9fb093a44a0749fa674ea,
                 address(0),
                 "INSECURE test parameters"
             );
             // Test-only schemes, fast enough for the devnet; never registered on a real network.
             cryptoSchemes.addScheme(
                 "lwe-regev-v1:dev-n128",
-                0xbb0f4dc59e08b0c8efb1a46db36ecca65a4467bbc51b46f85cd0991e03ee460e,
+                0xa0bd405622f6096ad43fefa8dc7d408dbef0b52bafc1dd9e6215ba9cae49d982,
                 address(0),
                 "INSECURE test parameters"
             );
             cryptoSchemes.addScheme(
                 "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)",
-                0x563f999414d0e46dfcf29e476d21c7c7d07c6d6fc35b1560e5e2daea66d3a271,
+                0x0b257b489bfd9b6659e40f4788eff9f28b8e196f1f16c771a347cff4d117fbdd,
                 address(0),
                 "INSECURE test parameters"
             );

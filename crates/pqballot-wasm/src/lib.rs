@@ -291,8 +291,39 @@ pub fn tally_add(p: &Params, acc: Option<&[u8]>, ct: &[u8], w: u128) -> Vec<u8> 
     encode_ciphertext(&a1, &a2, p)
 }
 
-pub fn partial_random_len(slots: usize) -> usize {
-    slots * 16
+pub fn partial_random_len(_slots: usize) -> usize {
+    32
+}
+
+/// Rounded Gaussian with sigma = 2^(bound_bits - 2), cut at |f| <= 2^bound_bits, as `sampleFlood` in math.ts.
+/// Returns the value mod q. Randomness is SHAKE128 of a 32-byte seed from the caller.
+pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec<u128> {
+    let mut h = Shake128::default();
+    h.update(b"universitas-flood-v1");
+    h.update(seed);
+    let mut xof = h.finalize_xof();
+    let mut unit = || {
+        let mut b = [0u8; 8];
+        xof.read(&mut b);
+        ((u64::from_le_bytes(b) >> 11) as f64 + 1.0) / (1u64 << 53) as f64
+    };
+    let s = bound_bits as i32 - 2;
+    let bound: i128 = 1i128 << bound_bits;
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        let z = (-2.0 * unit().ln()).sqrt() * (2.0 * std::f64::consts::PI * unit()).cos();
+        let f: i128 = if s <= 30 {
+            (z * (1u64 << s.max(0)) as f64).round() as i128
+        } else {
+            let shift = (s - 30) as u32;
+            let low = ((unit() * (1u64 << 52) as f64) as u128 % (1u128 << shift)) as i128;
+            (((z * (1u64 << 30) as f64).round() as i128) << shift) + low - (1i128 << (shift - 1))
+        };
+        if f.abs() <= bound {
+            out.push(if f >= 0 { (f as u128) % q } else { q - ((-f) as u128 % q) });
+        }
+    }
+    out
 }
 
 pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> Vec<u8> {
@@ -300,15 +331,10 @@ pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> V
     let slots = u32::from_be_bytes(parts[1].try_into().unwrap()) as usize;
     let s: Vec<i32> = parts[2].iter().map(|&x| x as i8 as i32).collect();
     let (c1, _) = decode_ciphertext(ct, p);
-    let span = (1u128 << (p.flood_bits + 1)) + 1;
-    let half = 1u128 << p.flood_bits;
+    let flood = flood_samples(random, slots, p.flood_bits, p.q);
     let mut out = Vec::with_capacity(slots);
     for l in 0..slots {
-        let raw = u128::from_be_bytes(random[l * 16..(l + 1) * 16].try_into().unwrap()) % span;
-        let mut acc = if raw >= half { (raw - half) % p.q } else { p.q - (half - raw) % p.q };
-        if acc == p.q {
-            acc = 0;
-        }
+        let mut acc = flood[l] % p.q;
         for j in 0..p.n {
             acc = add_signed(acc, c1[j], s[j * slots + l], p.q);
         }
@@ -456,5 +482,23 @@ mod tests {
         let (a, b) = decode_ciphertext(&encode_ciphertext(&c1, &c2, &p), &p);
         assert_eq!(a, c1);
         assert_eq!(b, c2);
+    }
+}
+
+#[cfg(test)]
+mod flood_tests {
+    use super::*;
+
+    #[test]
+    fn flooding_is_a_cut_gaussian_with_the_right_width() {
+        let q = 0xFFFF_FFFF_0000_0001u128;
+        let samples = flood_samples(&[7u8; 32], 20_000, 40, q);
+        let signed: Vec<f64> = samples.iter().map(|&v| if v > q / 2 { -((q - v) as f64) } else { v as f64 }).collect();
+        let mean = signed.iter().sum::<f64>() / signed.len() as f64;
+        let sd = (signed.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / signed.len() as f64).sqrt();
+        let sigma = (1u64 << 38) as f64;
+        assert!(mean.abs() < sigma * 0.05, "mean {mean}");
+        assert!((sd / sigma - 1.0).abs() < 0.05, "sd {sd} vs sigma {sigma}");
+        assert!(signed.iter().all(|x| x.abs() <= (1u64 << 40) as f64));
     }
 }

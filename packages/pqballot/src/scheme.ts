@@ -62,7 +62,7 @@ export class LweScheme implements BallotScheme {
   }
   describe() {
     const { n, q, t, etaS, etaE, floodBits, insecure } = this.params;
-    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, insecure: Boolean(insecure) };
+    return { family: "lwe-regev", version: 1, n, q, t, etaS, etaE, floodBits, flood: "gaussian-sigma-2^(floodBits-2)-cut-4sigma", insecure: Boolean(insecure) };
   }
   newSetup() {
     return lwe.newSeed();

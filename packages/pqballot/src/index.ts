@@ -4,3 +4,4 @@ export * as lwe from "./lwe.js";
 export { pack, unpack, hex, fromHex } from "./container.js";
 export { initWasm, disableWasm, wasmBackend } from "./wasm.js";
 export { initStark, castProvenBallot, verifyBallotProof, supportsProofs, GOLDILOCKS } from "./stark.js";
+export { newTrusteeShare, decryptOnce, destroyShare, ShareAlreadyUsedError, type TrusteeShareRecord } from "./trustee.js";

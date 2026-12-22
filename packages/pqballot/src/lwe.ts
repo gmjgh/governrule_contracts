@@ -22,7 +22,7 @@ export interface LweParams {
   etaS: number;
   /** Centered binomial parameter for errors. */
   etaE: number;
-  /** Partial decryptions add uniform noise in [-2^floodBits, 2^floodBits] to hide the trustee's share. */
+  /** Partial decryptions add Gaussian noise with sigma 2^(floodBits - 2), cut at 2^floodBits, to hide the share. */
   floodBits: number;
   /** True for parameter sets that exist only for tests. */
   insecure?: boolean;
