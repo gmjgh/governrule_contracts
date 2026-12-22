@@ -103,4 +103,11 @@ describe("on-chain registry", () => {
       expect(script.slice(at, at + 200)).toContain(paramsHash(scheme));
     }
   });
+
+  it("the deploy script's verifier parameters are the library's", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { paramsBytes } = await import("../src/wasm.js");
+    const script = readFileSync(new URL("../../../script/DeployUniversity.s.sol", import.meta.url), "utf8");
+    expect(script).toContain(`hex"${Buffer.from(paramsBytes(schemes.n4096goldilocks.params)).toString("hex")}"`);
+  });
 });

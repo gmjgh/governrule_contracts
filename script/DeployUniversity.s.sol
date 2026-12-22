@@ -16,6 +16,7 @@ import {IdentityRegistry} from "../contracts/modules/IdentityRegistry.sol";
 import {UCreditTreasury} from "../contracts/modules/UCreditTreasury.sol";
 import {HistoryIndex} from "../contracts/core/HistoryIndex.sol";
 import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol";
+import {StarkBallotVerifier} from "../contracts/crypto/StarkBallotVerifier.sol";
 import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
@@ -243,6 +244,11 @@ contract DeployUniversity is Script {
         );
     }
 
+    uint256 internal constant UNIVERSITAS_CHAIN_ID = 72028;
+    // The 48-byte parameter block of lwe-regev-v1:n4096-goldilocks (paramsBytes in the pqballot package).
+    bytes internal constant N4096_GOLDILOCKS_PARAMS =
+        hex"0010000001000000150000002800000001000000ffffffff000000000000000000001000000000000000000000000000";
+
     /// @dev paramsHash values come from @universitas/pqballot (listSchemes); a package test checks they match.
     function _configureEncryptedElections() internal {
         cryptoSchemes.addScheme(
@@ -257,12 +263,18 @@ contract DeployUniversity is Script {
             address(0),
             "docs/encrypted-ballot-spec.md"
         );
-        // Ballots of this scheme carry a zero-knowledge validity proof (crates/pqballot-stark). The relayer checks
-        // it today; a Besu precompile and an IBallotVerifier will check it in consensus.
+        // Ballots of this scheme carry a zero-knowledge validity proof (crates/pqballot-stark). On Universitas the
+        // fork's ballot-proof precompile checks it in consensus, through StarkBallotVerifier; on other chains the
+        // relayer and the tally check it (BALLOT_PROOF_PRECOMPILE=true forces the on-chain verifier).
+        address proofVerifier;
+        if (vm.envOr("BALLOT_PROOF_PRECOMPILE", block.chainid == UNIVERSITAS_CHAIN_ID)) {
+            proofVerifier = address(new StarkBallotVerifier(N4096_GOLDILOCKS_PARAMS, address(0)));
+            console2.log("starkBallotVerifier", proofVerifier);
+        }
         cryptoSchemes.addScheme(
             "lwe-regev-v1:n4096-goldilocks",
             0xe0a06084f94a16ebd4cfbe4b481bf6c546f42f27aa61dbcd1535acacacac8c53,
-            address(0),
+            proofVerifier,
             "docs/encrypted-ballot-spec.md#13"
         );
         if (block.chainid == 31337) {

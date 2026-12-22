@@ -36,3 +36,7 @@ path = "src/bench.rs"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[[bin]]
+name = "ballot-proof-vector"
+path = "src/vector.rs"
