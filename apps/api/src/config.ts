@@ -27,6 +27,8 @@ const Env = z.object({
   LLM_API_KEY: z.string().optional(),
   LLM_MODEL: z.string().optional(),
   LLM_BASE_URL: z.string().url().optional(),
+  /** Folder where apps/anchor writes OpenTimestamps proofs; served read-only at /anchors. */
+  ANCHOR_DIR: z.string().optional(),
 });
 
 export type Config = z.infer<typeof Env> & { deployment: Deployment; apiKeys: string[] };

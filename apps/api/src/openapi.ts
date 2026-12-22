@@ -41,6 +41,26 @@ export const openApi = {
     },
     "/accounts/{account}/gas": { get: { summary: "Gas exemption of an account", parameters: [param("account", address)], responses: ok("exemption") } },
     "/validators": { get: { summary: "Active validators", responses: ok("validators") } },
+    "/history/account/{account}": {
+      get: { summary: "History of an account from the on-chain index, newest first", parameters: [param("account", address), ...paging, param("order", { type: "string", enum: ["newest", "oldest"] }, "query")], responses: ok("history") },
+    },
+    "/history/unit/{unitId}": {
+      get: { summary: "History of a unit from the on-chain index", parameters: [param("unitId", id32), ...paging, param("order", { type: "string", enum: ["newest", "oldest"] }, "query")], responses: ok("history") },
+    },
+    "/history/kind/{kind}": {
+      get: { summary: "History of one kind of event, e.g. record.issued or vote.cast", parameters: [param("kind", { type: "string" }), ...paging, param("order", { type: "string", enum: ["newest", "oldest"] }, "query")], responses: ok("history") },
+    },
+    "/treasury": { get: { summary: "uCredit treasury: balance, totals and the monthly allowance", responses: ok("treasury") } },
+    "/accounts/{account}/allowance": { get: { summary: "Whether an account can claim this month's allowance", parameters: [param("account", address)], responses: ok("allowance") } },
+    "/typed-data/allowance-claim": {
+      get: {
+        summary: "ERC-2771 forward request to sign for this month's uCredit allowance",
+        parameters: [param("account", address, "query"), param("provider", { type: "string", enum: ["universitySso", "diia"] }, "query")],
+        responses: ok("signature request"),
+      },
+    },
+    "/anchors": { get: { summary: "Public OpenTimestamps anchors of block hashes, newest first", responses: ok("anchors") } },
+    "/anchors/{file}": { get: { summary: "Download an anchor statement or its .ots proof", parameters: [param("file", { type: "string" })], responses: ok("file") } },
     "/typed-data/ballot": {
       get: {
         summary: "EIP-712 ballot to sign for a proposal vote",

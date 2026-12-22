@@ -127,6 +127,26 @@ suite("api on devnet", () => {
     expect(BigInt((await get("/treasury")).totalClaimed)).toBeGreaterThanOrEqual(100n * 10n ** 18n);
   });
 
+  it("lists and serves public anchors, and refuses other file names", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "anchors-"));
+    writeFileSync(join(dir, "universitas-31337-5.txt"), "Universitas anchor v1\nblock: 5\n");
+    writeFileSync(join(dir, "universitas-31337-5.txt.ots"), Buffer.from([0, 1, 2]));
+    writeFileSync(join(dir, "universitas-31337-9.txt"), "Universitas anchor v1\nblock: 9\n");
+    writeFileSync(join(dir, "secret.txt"), "not served");
+    const withAnchors = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", ANCHOR_DIR: dir } as NodeJS.ProcessEnv));
+    const list = (await (await withAnchors.request("/anchors")).json()) as any;
+    expect(list.items.map((x: any) => x.blockNumber)).toEqual(["9", "5"]);
+    expect(list.items[1].proofFile).toBe("universitas-31337-5.txt.ots");
+    const proof = await withAnchors.request("/anchors/universitas-31337-5.txt.ots");
+    expect(proof.status).toBe(200);
+    expect(Buffer.from(await proof.arrayBuffer())).toEqual(Buffer.from([0, 1, 2]));
+    expect((await withAnchors.request("/anchors/secret.txt")).status).toBe(404);
+    expect((await withAnchors.request("/anchors/..%2Fsecret.txt")).status).toBe(404);
+  });
+
   it("refuses to relay an invalid signature", async () => {
     const res = await app.request("/relay/ballot", {
       method: "POST",

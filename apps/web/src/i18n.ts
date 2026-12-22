@@ -46,7 +46,73 @@ const dict = {
   checkEmail: { uk: "Перевірте пошту.", en: "Check your email." },
   linkWallet: { uk: "Прив'язати гаманець", en: "Link your wallet" },
   needTicket: { uk: "Спершу підтвердіть особу.", en: "Prove your identity first." },
+  history: { uk: "Історія", en: "History" },
+  treasury: { uk: "uCredit", en: "uCredit" },
+  anchors: { uk: "Якорі", en: "Anchors" },
+  historyBy: { uk: "Показати історію", en: "Show history of" },
+  byAccount: { uk: "акаунта", en: "an account" },
+  byUnit: { uk: "підрозділу", en: "a unit" },
+  byKind: { uk: "типу подій", en: "one kind of event" },
+  show: { uk: "Показати", en: "Show" },
+  more: { uk: "Ще", en: "More" },
+  noHistory: { uk: "Записів немає.", en: "Nothing recorded yet." },
+  historyHint: {
+    uk: "Історію читаємо прямо з індексу в блокчейні, без окремої бази даних. Кожен вузол дає ту саму відповідь.",
+    en: "History is read straight from the index on the chain, with no separate database. Every node gives the same answer.",
+  },
+  block: { uk: "блок", en: "block" },
+  balance: { uk: "Баланс скарбниці", en: "Treasury balance" },
+  granted: { uk: "Видано грантами", en: "Given as grants" },
+  claimed: { uk: "Отримано щомісячно", en: "Claimed as allowance" },
+  allowance: { uk: "Щомісячна квота", en: "Monthly allowance" },
+  allowanceHint: {
+    uk: "Особа, підтверджена через університетський вхід або Дію, може раз на період отримати uCredit. Газ платить ретранслятор.",
+    en: "A person verified by university sign-in or Diia can claim uCredit once per period. The relayer pays the gas.",
+  },
+  perPeriod: { uk: "на період", en: "per period" },
+  periodDays: { uk: "днів", en: "days" },
+  budgetLeft: { uk: "Залишок бюджету періоду", en: "Left in this period's budget" },
+  yourBalance: { uk: "Ваш баланс", en: "Your balance" },
+  claim: { uk: "Отримати квоту", en: "Claim allowance" },
+  cannotClaim: {
+    uk: "Зараз отримати не можна: особу не підтверджено, квоту вже отримано цього періоду або бюджет вичерпано.",
+    en: "You can't claim right now: identity not verified, already claimed this period, or the budget is used up.",
+  },
+  claimedOk: { uk: "Квоту отримано", en: "Allowance claimed" },
+  grantsHint: {
+    uk: "Гранти для команд, що створюють застосунки, ухвалюються голосуванням (дія action.treasury-grant).",
+    en: "Grants for teams building applications are decided by vote (action action.treasury-grant).",
+  },
+  anchorsHint: {
+    uk: "Щогодини хеш останнього блоку безкоштовно фіксується в біткоїні через OpenTimestamps. Будь-хто може перевірити доказ офіційним клієнтом: ots verify.",
+    en: "Every hour the latest block hash is timestamped in Bitcoin for free through OpenTimestamps. Anyone can check a proof with the official client: ots verify.",
+  },
+  noAnchors: { uk: "Якорів ще немає. Запустіть apps/anchor і вкажіть ANCHOR_DIR для API.", en: "No anchors yet. Run apps/anchor and set ANCHOR_DIR for the API." },
+  statement: { uk: "Твердження", en: "Statement" },
+  proof: { uk: "Доказ .ots", en: ".ots proof" },
 } as const;
 
 export type Key = keyof typeof dict;
 export const t = (lang: Lang, key: Key) => dict[key][lang];
+
+/** Readable names for the kinds of entries in the on-chain history index. */
+export const historyKinds: Record<string, { uk: string; en: string }> = {
+  "record.issued": { uk: "Документ зареєстровано", en: "Record issued" },
+  "record.signed": { uk: "Документ підписано", en: "Record signed" },
+  "record.revoked": { uk: "Документ відкликано", en: "Record revoked" },
+  "mandate.appointed": { uk: "Призначення на посаду", en: "Appointed to office" },
+  "mandate.ended": { uk: "Повноваження завершено", en: "Mandate ended" },
+  "identity.bound": { uk: "Особу прив'язано", en: "Identity linked" },
+  "identity.revoked": { uk: "Прив'язку скасовано", en: "Identity link revoked" },
+  "proposal.created": { uk: "Пропозицію створено", en: "Proposal created" },
+  "proposal.executed": { uk: "Рішення виконано", en: "Decision executed" },
+  "vote.cast": { uk: "Голос за рішення", en: "Vote on a proposal" },
+  "election.created": { uk: "Вибори оголошено", en: "Election created" },
+  "election.voted": { uk: "Голос на виборах", en: "Election vote" },
+  "election.committed": { uk: "Таємний голос", en: "Secret ballot cast" },
+  "election.decided": { uk: "Вибори завершено", en: "Election decided" },
+  "election.failed": { uk: "Вибори не відбулися", en: "Election failed" },
+  "treasury.granted": { uk: "Грант uCredit", en: "uCredit grant" },
+  "treasury.allowance": { uk: "Щомісячна квота uCredit", en: "uCredit allowance" },
+};
+export const kindName = (lang: Lang, kind: string) => historyKinds[kind]?.[lang] ?? kind;

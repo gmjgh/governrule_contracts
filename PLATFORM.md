@@ -7,7 +7,7 @@ Everything around the contracts lives in this repository as npm workspaces:
 | `packages/sdk` | Typed reads from the chain, deployment file schema, prepare-to-sign helpers, and the tool definitions shared by the MCP server and the chat |
 | `apps/api` | REST API (OpenAPI at `/openapi.json`), gasless relayer, AI chat harness |
 | `apps/mcp` | MCP server for other AI assistants (stdio or streamable HTTP) |
-| `apps/web` | Web app in Ukrainian and English: organisation, proposals, elections, document verification, AI chat |
+| `apps/web` | Web app in Ukrainian and English: organisation, proposals, elections, history, uCredit allowance, document verification, public anchors, AI chat |
 | `apps/anchor` | Free hourly anchoring of block hashes in Bitcoin through OpenTimestamps |
 | `apps/bench` | Load test for the thesis measurements |
 | `scripts/devnet.sh` | Local chain with the university deployment and demo data |
@@ -78,7 +78,8 @@ ots verify anchors/universitas-72028-123456.txt.ots   # needs a Bitcoin node, or
 ```
 
 If someone later rewrote history before that block, the block hash would change and no longer match the proof.
-Keep the anchors directory somewhere public, such as a git repository, so others hold copies.
+Keep the anchors directory somewhere public, such as a git repository, so others hold copies. Set `ANCHOR_DIR` for the API
+to list them at `GET /anchors` and in the web app's Anchors tab.
 
 ## Sign-in
 
@@ -143,5 +144,4 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
 - Encrypted ballots; the design is in docs/encrypted-ballot-spec.md and the post-quantum plan in the roadmap doc.
-- History, treasury and anchors in the web app (they are in the API, the chat and MCP).
 - Streaming chat replies and conversation history storage (history stays in the browser).

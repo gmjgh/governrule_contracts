@@ -1,8 +1,8 @@
 import type React from "react";
 import { useEffect, useState } from "react";
-import { keccak256, encodeAbiParameters, toHex } from "viem";
-import { api, post } from "./api";
-import { t, type Lang } from "./i18n";
+import { keccak256, encodeAbiParameters, toHex, formatEther } from "viem";
+import { api, post, BASE } from "./api";
+import { t, kindName, historyKinds, type Lang } from "./i18n";
 import { signTyped, type Wallet } from "./wallet";
 
 const short = (a?: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
@@ -300,6 +300,169 @@ export function SignIn({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) 
         {!ticket && <p className="muted">{t(lang, "needTicket")}</p>}
       </div>
       {status && <p className="status">{status}</p>}
+    </div>
+  );
+}
+
+const ucr = (wei: string | number | bigint) => `${Number(formatEther(BigInt(wei))).toLocaleString(undefined, { maximumFractionDigits: 2 })} uCR`;
+
+export function History({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
+  const [by, setBy] = useState<"account" | "unit" | "kind">("account");
+  const [value, setValue] = useState(wallet?.address ?? "");
+  const [entries, setEntries] = useState<any[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState("");
+  const units = useLoad<{ items: any[] }>("/units?limit=100");
+  useEffect(() => {
+    if (wallet && by === "account" && !value) setValue(wallet.address);
+  }, [wallet]);
+  const unitName = (id: string) => units.data?.items.find((u) => u.id === id)?.name;
+  async function load(offset = 0) {
+    if (!value) return;
+    try {
+      setError("");
+      const r = await api(`/history/${by}/${encodeURIComponent(value)}?offset=${offset}&limit=20`);
+      setTotal(Number(r.total));
+      setEntries(offset === 0 ? r.entries : [...(entries ?? []), ...r.entries]);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+  return (
+    <div>
+      <p className="muted">{t(lang, "historyHint")}</p>
+      <div className="row">
+        <span>{t(lang, "historyBy")}</span>
+        <select
+          value={by}
+          onChange={(e) => {
+            const next = e.target.value as typeof by;
+            setBy(next);
+            setEntries(null);
+            setValue(next === "account" ? (wallet?.address ?? "") : next === "kind" ? "record.issued" : (units.data?.items[0]?.id ?? ""));
+          }}
+        >
+          <option value="account">{t(lang, "byAccount")}</option>
+          <option value="unit">{t(lang, "byUnit")}</option>
+          <option value="kind">{t(lang, "byKind")}</option>
+        </select>
+        {by === "account" && <input className="grow mono" value={value} placeholder="0x…" onChange={(e) => setValue(e.target.value.trim())} />}
+        {by === "unit" && (
+          <select className="grow" value={value} onChange={(e) => setValue(e.target.value)}>
+            {units.data?.items.map((u) => (
+              <option key={u.id} value={u.id}>{u.name}</option>
+            ))}
+          </select>
+        )}
+        {by === "kind" && (
+          <select className="grow" value={value} onChange={(e) => setValue(e.target.value)}>
+            {Object.keys(historyKinds).map((k) => (
+              <option key={k} value={k}>{kindName(lang, k)}</option>
+            ))}
+          </select>
+        )}
+        <button onClick={() => load(0)}>{t(lang, "show")}</button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {entries && entries.length === 0 && <p className="muted">{t(lang, "noHistory")}</p>}
+      {entries && entries.length > 0 && (
+        <table className="table">
+          <tbody>
+            {entries.map((e) => (
+              <tr key={e.id}>
+                <td>{date(e.timestamp)}</td>
+                <td><strong>{kindName(lang, e.kind)}</strong></td>
+                <td className="mono">#{BigInt(e.ref).toString()}{unitName(e.extra) ? ` · ${unitName(e.extra)}` : ""}</td>
+                <td className="muted">{t(lang, "block")} {e.blockNumber} · {short(e.module)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {entries && entries.length < total && <button onClick={() => load(entries.length)}>{t(lang, "more")}</button>}
+    </div>
+  );
+}
+
+export function Treasury({ lang, wallet }: { lang: Lang; wallet: Wallet | null }) {
+  const { data, error, reload } = useLoad<any>("/treasury");
+  const [canClaim, setCanClaim] = useState<boolean | null>(null);
+  const [mine, setMine] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  async function refreshMine() {
+    if (!wallet) return;
+    const a = await api(`/accounts/${wallet.address}/allowance`);
+    setCanClaim(Boolean(a.canClaim));
+    const rpc = (import.meta.env.VITE_RPC_URL as string | undefined) ?? "http://127.0.0.1:8545";
+    const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [wallet.address, "latest"] }) })
+      .then((r) => r.json())
+      .catch(() => null);
+    setMine(res?.result ? BigInt(res.result).toString() : null);
+  }
+  useEffect(() => {
+    refreshMine().catch(() => undefined);
+  }, [wallet]);
+  async function claim() {
+    if (!wallet) return setStatus(t(lang, "needsWallet"));
+    try {
+      setStatus("…");
+      const prepared = await api(`/typed-data/allowance-claim?account=${wallet.address}`);
+      if (prepared.kind !== "signature_request") return setStatus(t(lang, "cannotClaim"));
+      const signature = await signTyped(wallet, prepared.typedData);
+      const tx = await post("/relay/forward", { request: prepared.typedData.message, signature });
+      setStatus(`✓ ${t(lang, "claimedOk")} ${short(tx.transactionHash)}`);
+      reload();
+      refreshMine();
+    } catch (e: any) {
+      setStatus(e.message);
+    }
+  }
+  if (error) return <p className="error">{error}</p>;
+  if (!data) return <p>…</p>;
+  const a = data.allowance;
+  const left = BigInt(a.budgetPerPeriod) - BigInt(a.claimedThisPeriod);
+  return (
+    <div>
+      <div className="stats">
+        <div className="card"><div className="muted">{t(lang, "balance")}</div><div className="big">{ucr(data.balance)}</div></div>
+        <div className="card"><div className="muted">{t(lang, "granted")}</div><div className="big">{ucr(data.totalGranted)}</div></div>
+        <div className="card"><div className="muted">{t(lang, "claimed")}</div><div className="big">{ucr(data.totalClaimed)}</div></div>
+      </div>
+      <div className="card">
+        <h3>{t(lang, "allowance")}</h3>
+        <p className="muted">{t(lang, "allowanceHint")}</p>
+        <p>
+          {ucr(a.amountPerPeriod)} {t(lang, "perPeriod")} · {Number(a.periodSeconds) / 86400} {t(lang, "periodDays")} · {t(lang, "budgetLeft")}: {ucr(left > 0n ? left : 0n)}
+        </p>
+        {wallet && mine !== null && <p>{t(lang, "yourBalance")}: {ucr(mine)}</p>}
+        <button disabled={!wallet || canClaim === false || !a.enabled} onClick={claim}>{t(lang, "claim")}</button>
+        {wallet && canClaim === false && <p className="muted">{t(lang, "cannotClaim")}</p>}
+        {!wallet && <p className="muted">{t(lang, "needsWallet")}</p>}
+        {status && <p className="status">{status}</p>}
+      </div>
+      <p className="muted">{t(lang, "grantsHint")}</p>
+    </div>
+  );
+}
+
+export function Anchors({ lang }: { lang: Lang }) {
+  const { data, error } = useLoad<{ configured: boolean; items: any[] }>("/anchors");
+  if (error) return <p className="error">{error}</p>;
+  if (!data) return <p>…</p>;
+  return (
+    <div>
+      <p className="muted">{t(lang, "anchorsHint")}</p>
+      {data.items.length === 0 && <p className="muted">{t(lang, "noAnchors")}</p>}
+      {data.items.map((x) => (
+        <div className="card" key={x.statementFile}>
+          <h3>{t(lang, "block")} {x.blockNumber}</h3>
+          <pre className="mono">{x.statement}</pre>
+          <div className="row">
+            <a href={`${BASE}/anchors/${x.statementFile}`}>{t(lang, "statement")}</a>
+            {x.proofFile && <a href={`${BASE}/anchors/${x.proofFile}`}>{t(lang, "proof")}</a>}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

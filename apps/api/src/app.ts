@@ -9,6 +9,8 @@ import { chat, type ChatMessage } from "./chat.js";
 import { openApi } from "./openapi.js";
 import { Auth, type AuthConfig } from "./auth.js";
 import nodemailer from "nodemailer";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
@@ -176,6 +178,35 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.get("/typed-data/allowance-claim", async (c) => {
     const account = addr.parse(c.req.query("account")) as Address;
     return json(c, await runTool(client, "prepare_allowance_claim", { account, provider: c.req.query("provider") ?? "universitySso" }));
+  });
+  // ---------------------------------------------------------------- public anchors (OpenTimestamps proofs on disk)
+  const anchorName = /^universitas-(\d+)-(\d+)\.txt(\.ots)?$/;
+  app.get("/anchors", (c) => {
+    const dir = config.ANCHOR_DIR;
+    if (!dir || !existsSync(dir)) return c.json({ configured: Boolean(dir), items: [] });
+    const items = readdirSync(dir)
+      .map((f) => ({ f, m: anchorName.exec(f) }))
+      .filter((x) => x.m && !x.m[3])
+      .map(({ f, m }) => ({
+        chainId: Number(m![1]),
+        blockNumber: m![2],
+        statement: readFileSync(join(dir, f), "utf8"),
+        statementFile: f,
+        proofFile: existsSync(join(dir, `${f}.ots`)) ? `${f}.ots` : null,
+      }))
+      .sort((a, b) => (BigInt(b.blockNumber) > BigInt(a.blockNumber) ? 1 : -1))
+      .slice(0, 100);
+    return c.json({ configured: true, items });
+  });
+  app.get("/anchors/:file", (c) => {
+    const file = c.req.param("file");
+    const dir = config.ANCHOR_DIR;
+    if (!dir || !anchorName.test(file) || !existsSync(join(dir, file))) return c.json({ error: "not found" }, 404);
+    const body = readFileSync(join(dir, file));
+    return c.body(body, 200, {
+      "content-type": file.endsWith(".ots") ? "application/octet-stream" : "text/plain; charset=utf-8",
+      "content-disposition": `attachment; filename="${file}"`,
+    });
   });
   app.get("/accounts/:account/identity", async (c) => json(c, await client.identityStatus(addr.parse(c.req.param("account")) as Address)));
 

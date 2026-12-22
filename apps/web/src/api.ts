@@ -1,4 +1,4 @@
-const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8787";
+export const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8787";
 
 export async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
