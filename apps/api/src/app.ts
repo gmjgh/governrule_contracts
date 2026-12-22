@@ -277,9 +277,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.post("/typed-data/encrypted-ballot", async (c) => {
     const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).default("0x") }).parse(await c.req.json());
     const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);
-    // inner call: copies and log data per byte, plus the ballot-proof precompile (6M + 8 per input byte) when there is a proof
+    // inner call: copies and log data per byte, plus the ballot-proof precompile (9M + 8 per input byte) when there is a proof
     const bytes = (b.ballot.length + b.proof.length - 4) / 2;
-    const gas = 1_500_000n + BigInt(Math.ceil(bytes * 24)) + (b.proof === "0x" ? 0n : 6_500_000n);
+    const gas = 1_500_000n + BigInt(Math.ceil(bytes * 24)) + (b.proof === "0x" ? 0n : 9_500_000n);
     return json(c, await client.forwardRequestTypedData(b.voter as Address, client.deployment.encryptedElections, data, gas));
   });
   app.get("/accounts/:account/allowance", async (c) => {

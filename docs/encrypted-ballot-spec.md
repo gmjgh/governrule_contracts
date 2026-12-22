@@ -250,14 +250,15 @@ and a commitment `h`. Secret: `r`, `e1`, `e2`, `m` and the commitment randomness
 1. every `r_i` and `rho_i` is in {-1, 0, 1}, every error coefficient in [-31, 31] (the scheme samples [-21, 21]);
 2. every `m_l` is 0 or 1 and at most one is 1 (one candidate, or blank);
 3. `h = G u` for the vector `u = (r, e1, e2, m, rho)` and a fixed public random matrix `G` (64 rows);
-4. for two challenges `alpha_1, alpha_2` derived by hashing the parameters, the public key, `h`, the ciphertext,
-   the election and the voter:
+4. for three challenges `alpha_1, alpha_2, alpha_3` derived by hashing the parameters, the public key, `h`, the
+   ciphertext, the election and the voter:
    `sum_j alpha^j c_j = sum_i r_i v_i(alpha) + sum_j alpha^j x_j`, with `v_i(alpha) = sum_j M_ij alpha^j`,
    `M = [A | B]` and `x = [e1 | e2 + Delta m]`.
 
 Because `h` binds the witness (an Ajtai commitment is binding for short vectors under SIS) before the challenges
 exist, a ciphertext that is not the encryption of the committed `m` passes check 4 for at most `n + K` values of
-each alpha, out of 2^64; with two alphas the chance is below 2^-104. `rho` (4,096 ternary entries) makes `h`
+each alpha, out of 2^64; with three alphas the chance is below 2^-156 per attempt (two gave 2^-104, which a prover
+could grind by re-randomising `h`; the second review pointed this out). `rho` (4,096 ternary entries) makes `h`
 statistically hiding by the leftover hash lemma, which needs the collision entropy of `rho`, not its Shannon entropy:
 CBD(1) has collision entropy -log2(1/16 + 1/4 + 1/16) = 1.415 bits per entry, so 5,796 bits against a 4,096-bit `h`
 plus a 256-bit margin.
@@ -273,7 +274,7 @@ is refused).
 The encryption is an n x n matrix product. Proving it entry by entry needs about n^2 = 16.7 million constraints for
 n = 4096, which is too slow on a phone. Check 4 replaces it with one random linear combination: the prover and the
 verifier each compute the `v_i(alpha)` (n^2 multiplications, outside the proof), and the proof only sums
-`r_i v_i(alpha)` over n rows. The trace has 2n + 2K + 4096 rows (16,384 for n = 4096) and 75 columns.
+`r_i v_i(alpha)` over n rows. The trace has 2n + 2K + 4096 rows (16,384 for n = 4096) and 76 columns.
 
 For this to work the encryption has to live in the STARK field, so the proven schemes use the Goldilocks prime
 `q = 2^64 - 2^32 + 1` (`lwe-regev-v1:n4096-goldilocks`; it is also 1 mod 2^20, as the tally needs). n = 4096 with
@@ -296,7 +297,7 @@ equations an attacker must satisfy. The exact figure still needs the lattice est
 | n | Prove (native) | Verify (native) | Prove (WebAssembly) | Verify (WebAssembly) | Proof | Ballot |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1024 | 2.2 s | 0.04 s | | | 277 KiB | 8 KiB |
-| 4096 | 5.0 s | 0.48 s | to re-measure | to re-measure | 297 KiB | 32 KiB |
+| 4096 | 5.0 s | 0.48 s (0.15 s with A in memory) | to re-measure | to re-measure | 297 KiB | 32 KiB |
 
 The stronger parameters (64-row commitment, degree-5 extension, 56 queries) roughly doubled proving time and proof
 size compared with the first version (2.9 s and 154 KiB at n = 4096).
@@ -321,11 +322,11 @@ keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be 
   checks every counted ballot's proof and leaves out ballots without a valid one (tested: a voter who re-votes
   directly with an unproven ballot is left out). Trustees must load the proof module to tally.
 - **Relayer:** the API also refuses to relay a ballot without a valid proof, before paying for it.
-- **Cost:** about 0.1 s of CPU per ballot on each validator with A in memory (0.5 s without). The precompile
-  charges 6,000,000 gas plus 8 per input byte, about 60 million gas per second of verification. A proven ballot
-  transaction needs about 20 to 25 million gas, most of it the proof as calldata (EIP-7623 prices data-heavy
-  transactions at 40 gas per byte), so the example genesis uses a 100 million gas limit: about four ballots per
-  2-second block, roughly 7,000 an hour. The relayer account must be exempt with a per-block quota above that.
+- **Cost:** about 0.15 s of CPU per ballot on each validator with A in memory (0.5 s without). The precompile
+  charges 9,000,000 gas plus 8 per input byte, about 60 million gas per second of verification. A proven ballot
+  transaction needs about 25 to 28 million gas, most of it the proof as calldata (EIP-7623 prices data-heavy
+  transactions at 40 gas per byte), so the example genesis uses a 100 million gas limit: about three ballots per
+  2-second block, roughly 5,000 an hour. The relayer account must be exempt with a per-block quota above that.
 
 ### 13.5 Noise-flooding margin and the choice of Goldilocks (decision of 22 December 2026, corrected after review)
 
@@ -415,9 +416,6 @@ for benchmarks.
 - Proof of correct partial decryption for trustees.
 - The SIS parameters of the commitment (64 rows over Goldilocks for vectors of length 16,384 with entries up to 31)
   need the same lattice-estimator check as the encryption.
-- The two alpha checks bound a false ciphertext by 2^-104 per attempt, and a prover can re-randomise `h` cheaply to
-  try again, so this part is below the 128 bits of the FRI part; a third alpha, or alphas in the extension field,
-  would close the gap. Until then the proof's overall soundness should be quoted as about 100 bits, not 128.
 - The proof binds the election id but not the contract or chain id; two EncryptedElection deployments with the same
   election ids would accept each other's proofs.
 - Multi-party decryption without published partials (section 13.5).
