@@ -96,6 +96,12 @@ each trustee computes the encrypted sum from the log on its own node (`Universit
 server's copy) and calls `commitEncryptedSum` with its hash. Partial decryptions are accepted only once every hash
 agrees; a disagreement marks the election as disputed. Then `publishPartialDecryption` and `submitResult`.
 
+With `threshold` k in the election's config, any k of the m trustees can decrypt. Right after key generation each
+trustee splits its secret share with `dealThresholdShare` and sends one bundle privately to each trustee, who adds
+them up with `combineThresholdBundles`. After voting, k commitments to the sum are enough; for each set of
+m - k + 1 trustees one present member calls `publishSetPartialDecryption` (`assignSets` says who), and k agreeing
+`submitResult` calls decide the election. Details: docs/encrypted-ballot-spec.md, section 14.
+
 The encryption is replaceable. `CryptoSchemeRegistry` lists the accepted schemes; governance adds new ones and marks old
 ones Deprecated or Broken, and each election pins its scheme. The default is a hybrid that splits every vote across two
 independent schemes, so both must be broken to read it. Details, parameters, measurements and the gaps that the proof
