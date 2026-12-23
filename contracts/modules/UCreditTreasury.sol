@@ -31,15 +31,17 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
     IdentityRegistry public identity;
     AllowanceConfig public allowance;
     mapping(bytes32 providerId => bool) public allowanceProviders;
-    mapping(bytes32 identityCommitment => uint256) public lastClaimPeriodPlusOne;
-    mapping(uint256 period => uint256) public claimedInPeriod;
+    /// When each identity last claimed (a timestamp, so that a changed schedule cannot make it look unclaimed).
+    mapping(bytes32 identityCommitment => uint256) public lastClaimAt;
+    /// What has been claimed in the period that starts at this timestamp.
+    mapping(uint256 periodStart => uint256) public claimedInPeriod;
     uint256 public totalGranted;
     uint256 public totalClaimed;
     // appended after the original variables, so the storage layout of an upgraded proxy is unchanged
     /// The same, per account: commitments are salted per provider, so one wallet verified by both university SSO
     /// and Diia would otherwise claim twice. A person who binds different wallets to different providers is still
     /// counted once per wallet; linking them would need a cross-provider identifier, which the registry avoids.
-    mapping(address account => uint256) public lastAccountClaimPeriodPlusOne;
+    mapping(address account => uint256) public lastAccountClaimAt;
 
     event Funded(address indexed from, uint256 amount);
     event Granted(address indexed to, uint256 amount, bytes32 reasonHash);
@@ -114,6 +116,18 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
         return (block.timestamp - c.startsAt) / c.periodSeconds;
     }
 
+    /// @notice When the current period began. Claims are compared with this time, not with a period number: period
+    /// numbers restart when governance changes the schedule, which would allow a repeat claim or block a fair one.
+    function currentPeriodStart() public view returns (uint256) {
+        AllowanceConfig memory c = allowance;
+        if (c.periodSeconds == 0 || block.timestamp < c.startsAt) return c.startsAt;
+        return c.startsAt + currentPeriod() * c.periodSeconds;
+    }
+
+    function _claimedThisPeriod(uint256 last, uint256 periodStart) internal pure returns (bool) {
+        return last != 0 && last >= periodStart;
+    }
+
     function claimAllowance(bytes32 providerId) external nonReentrant returns (uint256 amount) {
         AllowanceConfig memory c = allowance;
         if (!c.enabled || block.timestamp < c.startsAt) revert AllowanceDisabled();
@@ -123,14 +137,15 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
         bytes32 commitment = identity.bindingOf(account, providerId).identityCommitment;
 
         uint256 period = currentPeriod();
-        if (lastClaimPeriodPlusOne[commitment] == period + 1) revert AlreadyClaimed(period);
-        if (lastAccountClaimPeriodPlusOne[account] == period + 1) revert AlreadyClaimed(period);
-        if (claimedInPeriod[period] + c.amountPerPeriod > c.budgetPerPeriod) revert BudgetExhausted(period);
+        uint256 periodStart = currentPeriodStart();
+        if (_claimedThisPeriod(lastClaimAt[commitment], periodStart)) revert AlreadyClaimed(period);
+        if (_claimedThisPeriod(lastAccountClaimAt[account], periodStart)) revert AlreadyClaimed(period);
+        if (claimedInPeriod[periodStart] + c.amountPerPeriod > c.budgetPerPeriod) revert BudgetExhausted(period);
         if (address(this).balance < c.amountPerPeriod) revert InsufficientFunds();
 
-        lastClaimPeriodPlusOne[commitment] = period + 1;
-        lastAccountClaimPeriodPlusOne[account] = period + 1;
-        claimedInPeriod[period] += c.amountPerPeriod;
+        lastClaimAt[commitment] = block.timestamp;
+        lastAccountClaimAt[account] = block.timestamp;
+        claimedInPeriod[periodStart] += c.amountPerPeriod;
         totalClaimed += c.amountPerPeriod;
         amount = c.amountPerPeriod;
         _pay(payable(account), amount);
@@ -143,9 +158,10 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
         if (!c.enabled || block.timestamp < c.startsAt || !allowanceProviders[providerId]) return false;
         if (!identity.isVerified(account, providerId)) return false;
         bytes32 commitment = identity.bindingOf(account, providerId).identityCommitment;
-        uint256 period = currentPeriod();
-        return lastClaimPeriodPlusOne[commitment] != period + 1 && lastAccountClaimPeriodPlusOne[account] != period + 1
-            && claimedInPeriod[period] + c.amountPerPeriod <= c.budgetPerPeriod
+        uint256 periodStart = currentPeriodStart();
+        return !_claimedThisPeriod(lastClaimAt[commitment], periodStart)
+            && !_claimedThisPeriod(lastAccountClaimAt[account], periodStart)
+            && claimedInPeriod[periodStart] + c.amountPerPeriod <= c.budgetPerPeriod
             && address(this).balance >= c.amountPerPeriod;
     }
 

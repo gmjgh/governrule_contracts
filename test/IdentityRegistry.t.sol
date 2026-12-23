@@ -44,6 +44,22 @@ contract IdentityRegistryTest is Test {
         assertTrue(ids.isVerified(newKey, SSO));
     }
 
+    // Review 5: moving an account's old identity to another account must not revoke the account's newer identity.
+    function test_movingAnOldIdentityKeepsTheNewerOne() public {
+        bytes32 oldId = ids.commitmentOf(keccak256("salt"), SSO, "alice-old");
+        bytes32 newId = ids.commitmentOf(keccak256("salt"), SSO, "alice-new");
+        address other = makeAddr("other");
+        vm.startPrank(verifier);
+        ids.bind(alice, SSO, oldId);
+        ids.bind(alice, SSO, newId); // alice now holds the newer identity
+        ids.bind(other, SSO, oldId); // the old identity goes to another account
+        vm.stopPrank();
+        assertTrue(ids.isVerified(alice, SSO));
+        assertTrue(ids.isVerified(other, SSO));
+        assertEq(ids.accountOfIdentity(newId), alice);
+        assertEq(ids.accountOfIdentity(oldId), other);
+    }
+
     function test_onlyVerifierBindsAndDisabledProviderRejects() public {
         vm.expectRevert();
         ids.bind(alice, SSO, bytes32(uint256(1)));

@@ -72,4 +72,37 @@ contract ActionContextTest is Test {
         voting.propose(input);
         assertEq(attacker.balance, 0);
     }
+
+    // Review 5: an action can need a minimum number of members in its unit, so the first members of a new council
+    // cannot pass it alone.
+    function test_minimumMembersBeforeAnActionCanBeProposed() public {
+        address admin = address(this);
+        OrgStructure org = OrgStructure(_proxy(address(new OrgStructure()), abi.encodeCall(OrgStructure.initialize, (admin))));
+        HierarchyVoting voting = HierarchyVoting(payable(_proxy(address(new HierarchyVoting(address(0))), abi.encodeCall(HierarchyVoting.initialize, (admin)))));
+        TokenStructureVotingRules rules = new TokenStructureVotingRules(IHierarchyTokenStructure(address(org)), admin);
+        voting.setRulesApproved(address(org), address(rules), true);
+        UniversityModel.configure(org);
+        bytes32 action = keccak256("action.treasury-grant");
+        rules.configureRule(action, TokenStructureVotingRules.RuleConfig({exists: true, restrictTargets: false, restrictSelectors: false, votingPeriod: 7 days, quorumBps: 5001, approvalThresholdBps: 5001, minimumProposerWeight: 1}));
+        rules.setActionContext(action, UniversityModel.ACADEMIC_COUNCIL, true);
+        rules.setMinimumMembers(action, 3);
+        address first = makeAddr("first member");
+        org.setMember(UniversityModel.ACADEMIC_COUNCIL, first, 1);
+        vm.roll(block.number + 2);
+        address[] memory targets = new address[](1);
+        targets[0] = address(0xdead);
+        HierarchyVoting.ProposeInput memory input = HierarchyVoting.ProposeInput({
+            structure: address(org), rules: IHierarchyVotingRules(address(rules)),
+            contextId: UniversityModel.ACADEMIC_COUNCIL, actionId: action,
+            targets: targets, values: new uint256[](1), calldatas: new bytes[](1), description: "grant"
+        });
+        vm.prank(first);
+        vm.expectRevert(HierarchyVoting.InvalidProposal.selector);
+        voting.propose(input);
+        org.setMember(UniversityModel.ACADEMIC_COUNCIL, makeAddr("second"), 1);
+        org.setMember(UniversityModel.ACADEMIC_COUNCIL, makeAddr("third"), 1);
+        vm.roll(block.number + 2);
+        vm.prank(first);
+        voting.propose(input);
+    }
 }

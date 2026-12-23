@@ -394,7 +394,8 @@ export class UniversitasClient {
       this.read<bigint>(t, UCreditTreasuryAbi, "totalClaimed"),
       this.read<bigint>(t, UCreditTreasuryAbi, "currentPeriod"),
     ]);
-    const claimedThisPeriod = await this.read<bigint>(t, UCreditTreasuryAbi, "claimedInPeriod", [period]);
+    const periodStart = await this.read<bigint>(t, UCreditTreasuryAbi, "currentPeriodStart");
+    const claimedThisPeriod = await this.read<bigint>(t, UCreditTreasuryAbi, "claimedInPeriod", [periodStart]);
     const [enabled, amountPerPeriod, budgetPerPeriod, periodSeconds, startsAt] = allowance;
     return {
       address: t,

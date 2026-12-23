@@ -180,7 +180,8 @@ contract HierarchyVoting is
                         actionId: input.actionId,
                         targets: input.targets,
                         values: input.values,
-                        calldatas: input.calldatas
+                        calldatas: input.calldatas,
+                        atExecution: false
                     })
                 )) {
             revert InvalidProposal();
@@ -316,6 +317,8 @@ contract HierarchyVoting is
         Proposal storage proposal = proposals[proposalId];
         if (_msgSender() != proposal.proposer) revert NotProposer();
         if (proposal.executed || proposal.canceled) revert InvalidProposal();
+        // once voting has ended the decision belongs to the members, not to the proposer
+        if (block.timestamp > proposal.voteEnd) revert ProposalNotActive();
 
         proposal.canceled = true;
         emit ProposalCanceled(proposalId);
@@ -383,7 +386,8 @@ contract HierarchyVoting is
                     actionId: proposal.actionId,
                     targets: targets,
                     values: values,
-                    calldatas: calldatas
+                    calldatas: calldatas,
+                    atExecution: true
                 })
             );
     }

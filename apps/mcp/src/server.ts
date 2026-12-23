@@ -18,15 +18,29 @@ if (httpIndex === -1) {
   await createMcpServer(options).connect(new StdioServerTransport());
 } else {
   const port = Number(process.argv[httpIndex + 1] ?? 8788);
+  // Localhost only unless MCP_HOST says otherwise (put a proxy with sign-in in front for remote clients). A page in
+  // a browser must not be able to call it: requests with a foreign Origin are refused, and sessions are capped.
+  const host = process.env.MCP_HOST ?? "127.0.0.1";
+  const allowedOrigins = (process.env.MCP_ALLOWED_ORIGINS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const maxSessions = Number(process.env.MCP_MAX_SESSIONS ?? 100);
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   createServer(async (req, res) => {
     if (!req.url?.startsWith("/mcp")) {
       res.writeHead(404).end();
       return;
     }
+    const origin = req.headers.origin;
+    if (origin && !allowedOrigins.includes(origin)) {
+      res.writeHead(403).end();
+      return;
+    }
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     let transport = sessionId ? sessions.get(sessionId) : undefined;
     if (!transport) {
+      if (sessions.size >= maxSessions) {
+        res.writeHead(503).end();
+        return;
+      }
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
@@ -37,5 +51,5 @@ if (httpIndex === -1) {
       await createMcpServer(options).connect(transport);
     }
     await transport.handleRequest(req, res);
-  }).listen(port, () => console.error(`Universitas MCP on http://localhost:${port}/mcp`));
+  }).listen(port, host, () => console.error(`Universitas MCP on http://${host}:${port}/mcp`));
 }

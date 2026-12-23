@@ -44,15 +44,16 @@ contract ChainContractsTest is Test {
 
     function test_validatorAdmissionByVote() public {
         address operator = makeAddr("operator");
-        address node = makeAddr("node3");
+        (address node, uint256 nodeKey) = makeAddrAndKey("node3");
         vm.deal(operator, 20 ether);
+        bytes memory sig = _sign(nodeKey, operator);
 
         vm.prank(operator);
         vm.expectRevert(ValidatorRegistry.StakeTooLow.selector);
-        validators.applyToValidate{value: 1 ether}(node, "enode://...");
+        validators.applyToValidate{value: 1 ether}(node, "enode://...", sig);
 
         vm.prank(operator);
-        validators.applyToValidate{value: 10 ether}(node, "enode://...");
+        validators.applyToValidate{value: 10 ether}(node, "enode://...", sig);
         assertEq(validators.getValidators().length, 2);
 
         vm.prank(governance);
@@ -73,6 +74,35 @@ contract ChainContractsTest is Test {
         assertEq(operator.balance, 20 ether);
     }
 
+    function _sign(uint256 nodeKey, address operator) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s_) = vm.sign(nodeKey, validators.applicationDigest(operator));
+        return abi.encodePacked(r, s_, v);
+    }
+
+    // Review 5: nobody can claim another node's address, and an application can be taken back.
+    function test_applicationNeedsTheNodeKeyAndCanBeWithdrawn() public {
+        address operator = makeAddr("operator");
+        address squatter = makeAddr("squatter");
+        (address node, uint256 nodeKey) = makeAddrAndKey("node3");
+        vm.deal(operator, 10 ether);
+        vm.deal(squatter, 10 ether);
+        bytes memory forOperator = _sign(nodeKey, operator);
+        vm.prank(squatter);
+        vm.expectRevert(ValidatorRegistry.NotValidatorKey.selector);
+        validators.applyToValidate{value: 10 ether}(node, "", forOperator); // signed for someone else
+        vm.prank(squatter);
+        vm.expectRevert(ValidatorRegistry.NotValidatorKey.selector);
+        validators.applyToValidate{value: 10 ether}(node, "", "");
+        vm.prank(operator);
+        validators.applyToValidate{value: 10 ether}(node, "", forOperator);
+        vm.prank(squatter);
+        vm.expectRevert(ValidatorRegistry.NotOperator.selector);
+        validators.withdrawApplication(node);
+        vm.prank(operator);
+        validators.withdrawApplication(node);
+        assertEq(operator.balance, 10 ether);
+    }
+
     function test_cannotRemoveLastValidator() public {
         vm.startPrank(governance);
         validators.remove(v1, "");
@@ -83,10 +113,11 @@ contract ChainContractsTest is Test {
 
     function test_slashSendsStakeToGovernance() public {
         address operator = makeAddr("operator");
-        address node = makeAddr("node3");
+        (address node, uint256 nodeKey) = makeAddrAndKey("node3");
         vm.deal(operator, 10 ether);
+        bytes memory sig = _sign(nodeKey, operator);
         vm.prank(operator);
-        validators.applyToValidate{value: 10 ether}(node, "");
+        validators.applyToValidate{value: 10 ether}(node, "", sig);
         vm.prank(governance);
         validators.slash(node, 4 ether, governance);
         assertEq(governance.balance, 4 ether);

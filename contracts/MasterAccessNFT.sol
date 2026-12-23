@@ -154,6 +154,16 @@ contract MasterAccessNFT is ERC721, ERC721Votes, Ownable, IMasterAccessNFT {
 
         tokenHasScope[tokenId][structure] = false;
         _structureAccessBalance[holder][structure] -= 1;
+        // take it out of the list too: a scope removed and added again would otherwise be listed twice, and every
+        // transfer or burn would then move its access balance twice
+        address[] storage scopes = _tokenScopes[tokenId];
+        for (uint256 i = 0; i < scopes.length; ++i) {
+            if (scopes[i] == structure) {
+                scopes[i] = scopes[scopes.length - 1];
+                scopes.pop();
+                break;
+            }
+        }
 
         emit MasterTokenScopeRemoved(tokenId, structure);
     }

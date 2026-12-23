@@ -125,6 +125,33 @@ contract HierarchyVotingTest is UniversityFixture {
         assertEq(voting.proposalCount(), 1);
     }
 
+    // Review 5: once voting has ended the proposer cannot cancel, and a passed decision still executes after the
+    // proposer has left the unit.
+    function test_passedDecisionOutlivesItsProposer() public {
+        uint256 id = _propose();
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        vm.prank(a1);
+        voting.castVote(id, 1, "");
+        vm.prank(a2);
+        voting.castVote(id, 1, "");
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        vm.prank(a1);
+        vm.expectRevert(HierarchyVoting.ProposalNotActive.selector);
+        voting.cancel(id);
+        vm.prank(admin);
+        org.setMember(COUNCIL, a1, 0); // the proposer leaves the council
+        vm.roll(vm.getBlockNumber() + 1);
+        voting.execute(id);
+        assertEq(budget.value(), 42);
+    }
+
+    function test_proposerCanCancelWhileVoting() public {
+        uint256 id = _propose();
+        vm.prank(a1);
+        voting.cancel(id);
+        assertEq(uint8(voting.state(id)), uint8(HierarchyVoting.ProposalState.Canceled));
+    }
+
     function test_castVoteBySigIsGaslessForVoter() public {
         uint256 id = _propose();
         vm.warp(vm.getBlockTimestamp() + 1 hours);

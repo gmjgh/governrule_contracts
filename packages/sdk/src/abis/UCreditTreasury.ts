@@ -167,7 +167,7 @@ export const UCreditTreasuryAbi = [
     "name": "claimedInPeriod",
     "inputs": [
       {
-        "name": "period",
+        "name": "periodStart",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -224,6 +224,19 @@ export const UCreditTreasuryAbi = [
   {
     "type": "function",
     "name": "currentPeriod",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "currentPeriodStart",
     "inputs": [],
     "outputs": [
       {
@@ -383,7 +396,7 @@ export const UCreditTreasuryAbi = [
   },
   {
     "type": "function",
-    "name": "lastAccountClaimPeriodPlusOne",
+    "name": "lastAccountClaimAt",
     "inputs": [
       {
         "name": "account",
@@ -402,7 +415,7 @@ export const UCreditTreasuryAbi = [
   },
   {
     "type": "function",
-    "name": "lastClaimPeriodPlusOne",
+    "name": "lastClaimAt",
     "inputs": [
       {
         "name": "identityCommitment",

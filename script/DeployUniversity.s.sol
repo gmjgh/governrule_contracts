@@ -139,6 +139,12 @@ contract DeployUniversity is Script {
         modules.setModule(keccak256("chain.validators"), address(validators), "chain", "");
     }
 
+    /// The council size below which treasury grants and regulations cannot be proposed: 15 on Universitas (set
+    /// MIN_COUNCIL_MEMBERS to the real council's size), 3 on a devnet whose demo council has 3 members.
+    function _minCouncilMembers() internal view returns (uint256) {
+        return vm.envOr("MIN_COUNCIL_MEMBERS", block.chainid == UNIVERSITAS_CHAIN_ID ? uint256(15) : uint256(3));
+    }
+
     function _configure() internal {
         UniversityModel.configure(org);
         UniversityModel.configureMandates(mandates);
@@ -167,6 +173,8 @@ contract DeployUniversity is Script {
         // University-wide regulations are adopted by the academic council only (the statute's rule), never by a
         // smaller unit whose own members would set the quorum.
         rules.setActionContext(UniversityModel.APPROVE_REGULATION, UniversityModel.ACADEMIC_COUNCIL, true);
+        // and only once the council is mostly enrolled, not by its first members alone (adjust to the real size)
+        rules.setMinimumMembers(UniversityModel.APPROVE_REGULATION, _minCouncilMembers());
         // A passed regulation is written to the record log by the voting engine itself.
         records.grantRole(records.issuerRole(UniversityModel.RECORD_REGULATION), address(voting));
         rules.setActionTarget(UniversityModel.APPROVE_REGULATION, address(records), true);
@@ -235,6 +243,7 @@ contract DeployUniversity is Script {
         );
         // Treasury grants are decided by the academic council for the whole university.
         rules.setActionContext(grantAction, UniversityModel.ACADEMIC_COUNCIL, true);
+        rules.setMinimumMembers(grantAction, _minCouncilMembers());
         rules.setActionTarget(grantAction, address(treasury), true);
         rules.setActionTargetSelector(grantAction, address(treasury), UCreditTreasury.grant.selector, true);
 

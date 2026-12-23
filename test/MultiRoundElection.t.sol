@@ -111,6 +111,49 @@ contract MultiRoundElectionTest is UniversityFixture {
         assertEq(uint8(elections.getElection(id).failReason), uint8(MultiRoundElection.FailReason.TieForRunoff));
     }
 
+    // Review 5: the tie for second place is found whatever the order of the candidates (5, 5, 7 used to drop one).
+    function test_tieForSecondPlaceFoundInAnyOrder() public {
+        uint256 id = _create(MultiRoundElection.Mode.Open);
+        _vote(id, a1, 0); // 2500
+        _vote(id, a2, 1); // 2500
+        _vote(id, a3, 2); // 2500
+        _vote(id, s1, 2); // 1000 -> candidate 2 leads with 3500, 0 and 1 tie for second
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        elections.finalizeRound(id);
+        assertEq(uint8(elections.getElection(id).failReason), uint8(MultiRoundElection.FailReason.TieForRunoff));
+    }
+
+    // Review 5: a late close of round one does not shorten the runoff's delay.
+    function test_runoffDelayCountsFromTheClose() public {
+        uint256 id = _create(MultiRoundElection.Mode.Open);
+        _vote(id, a1, 0);
+        _vote(id, a2, 0);
+        _vote(id, a3, 1);
+        _vote(id, s1, 2);
+        vm.warp(vm.getBlockTimestamp() + 1 days + 6 days); // closed six days late
+        elections.finalizeRound(id);
+        assertEq(elections.getElection(id).roundStart, vm.getBlockTimestamp() + 7 days);
+    }
+
+    function test_duplicateCandidatesRefused() public {
+        cands[2] = cands[0];
+        MultiRoundElection.Config memory c = MultiRoundElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            mode: MultiRoundElection.Mode.Open,
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            revealDuration: 0,
+            runoffDelay: 7 days,
+            turnoutBps: 5000,
+            round1Bps: 5000,
+            runoffBps: 5000
+        });
+        vm.prank(admin);
+        vm.expectRevert(MultiRoundElection.InvalidConfig.selector);
+        elections.createElection(c, cands, "x");
+    }
+
     function test_rejectsOutsidersAndDoubleVotes() public {
         uint256 id = _create(MultiRoundElection.Mode.Open);
         vm.prank(makeAddr("outsider"));

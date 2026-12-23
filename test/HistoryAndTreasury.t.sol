@@ -199,6 +199,24 @@ contract HistoryAndTreasuryTest is Test {
         treasury.claimAllowance(EMAIL);
     }
 
+    // Review 5: a new schedule restarts period numbers, but not who has claimed in the current period.
+    function test_newScheduleDoesNotAllowARepeatClaim() public {
+        _verify(alice, SSO, "alice");
+        vm.prank(alice);
+        treasury.claimAllowance(SSO);
+        (bool enabled, uint128 amount, uint128 budget, uint64 period,) = treasury.allowance();
+        vm.prank(admin);
+        treasury.configureAllowance(
+            UCreditTreasury.AllowanceConfig({enabled: enabled, amountPerPeriod: amount, budgetPerPeriod: budget, periodSeconds: period, startsAt: uint64(vm.getBlockTimestamp())})
+        );
+        assertFalse(treasury.canClaim(alice, SSO));
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(UCreditTreasury.AlreadyClaimed.selector, 0));
+        treasury.claimAllowance(SSO);
+        vm.warp(vm.getBlockTimestamp() + period);
+        assertTrue(treasury.canClaim(alice, SSO));
+    }
+
     function test_emailOnlyAndUnverifiedCannotClaim() public {
         _verify(bob, EMAIL, "bob@example.org");
         vm.prank(bob);

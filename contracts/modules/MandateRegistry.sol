@@ -50,6 +50,8 @@ contract MandateRegistry is GovernedUpgradeable, HistoryWriter {
     error OfficeOccupied(uint256 mandateId);
     error UnknownMandate(uint256 mandateId);
     error InvalidPeriod();
+    error ZeroHolder();
+    error MandateAlreadyOver(uint256 mandateId);
 
     function initialize(address admin) external initializer {
         __Governed_init(admin);
@@ -76,6 +78,7 @@ contract MandateRegistry is GovernedUpgradeable, HistoryWriter {
         uint64 endsAt,
         uint256 sourceRecordId
     ) external onlyRole(APPOINTER_ROLE) returns (uint256 mandateId) {
+        if (holder == address(0)) revert ZeroHolder(); // such a mandate could never be ended: endEarly needs a holder
         if (endsAt != 0 && endsAt <= startsAt) revert InvalidPeriod();
         OfficeRules memory rules = officeRules[unitId][officeId];
         if (rules.maxTermSeconds != 0 && (endsAt == 0 || endsAt - startsAt > rules.maxTermSeconds)) {
@@ -102,6 +105,8 @@ contract MandateRegistry is GovernedUpgradeable, HistoryWriter {
     function endEarly(uint256 mandateId, bytes32 reasonHash) external onlyRole(APPOINTER_ROLE) {
         Mandate storage m = _mandates[mandateId];
         if (m.holder == address(0)) revert UnknownMandate(mandateId);
+        // the end is recorded once: a second call would move it later and rewrite the history
+        if (m.endedEarlyAt != 0 || (m.endsAt != 0 && block.timestamp >= m.endsAt)) revert MandateAlreadyOver(mandateId);
         m.endedEarlyAt = uint64(block.timestamp);
         emit EndedEarly(mandateId, reasonHash);
         _logHistory(

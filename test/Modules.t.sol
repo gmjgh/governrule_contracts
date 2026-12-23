@@ -116,6 +116,20 @@ contract ModulesTest is UniversityFixture {
         assertTrue(mandates.holdsOfficeAt(rector, UNIVERSITY, RECTOR, t0 + 6 * 365 days));
     }
 
+    // Review 5: a mandate's end is recorded once, and a mandate needs a holder.
+    function test_mandateEndsOnceAndNeedsAHolder() public {
+        uint64 t0 = uint64(vm.getBlockTimestamp());
+        vm.startPrank(admin);
+        vm.expectRevert(MandateRegistry.ZeroHolder.selector);
+        mandates.appoint(UNIVERSITY, RECTOR, address(0), t0, t0 + 365 days, 0);
+        uint256 id = mandates.appoint(UNIVERSITY, RECTOR, makeAddr("dean"), t0, t0 + 365 days, 0);
+        mandates.endEarly(id, keccak256("resigned"));
+        vm.warp(vm.getBlockTimestamp() + 30 days);
+        vm.expectRevert(abi.encodeWithSelector(MandateRegistry.MandateAlreadyOver.selector, id));
+        mandates.endEarly(id, keccak256("again, later"));
+        vm.stopPrank();
+    }
+
     // ------------------------------------------------------------------ upgrades
 
     function test_upgradeKeepsStateAndNeedsUpgrader() public {

@@ -58,7 +58,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
       return w.count <= perMinute;
     };
   };
-  const limits = { signer: limiter(), client: limiter(), chat: limiter(), tally: limiter() };
+  const limits = { signer: limiter(), client: limiter(), chat: limiter(), tally: limiter(), email: limiter(), mailbox: limiter() };
   // IPv6 clients are counted per /64, the block one subscriber usually holds, so rotating addresses inside it
   // does not give a new counter each time.
   const clientKey = (address: string) => {
@@ -278,7 +278,12 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return c.redirect(`${config.WEB_URL}/#ticket=${ticket}`);
   });
   app.post("/auth/email/start", async (c) => {
-    await needAuth().emailStart(z.object({ email: z.string().email() }).parse(await c.req.json()).email);
+    const email = z.object({ email: z.string().email() }).parse(await c.req.json()).email;
+    // each request sends a mail: limited per client and per mailbox, so the API cannot be used to flood inboxes
+    if (!limits.email(clientOf(c), config.EMAIL_PER_MINUTE) || !limits.mailbox(email.trim().toLowerCase(), 1)) {
+      return c.json({ error: "too many sign-in mails; try again in a minute" }, 429);
+    }
+    await needAuth().emailStart(email);
     return c.json({ sent: true });
   });
   app.post("/auth/email/verify", async (c) => c.json({ ticket: await needAuth().emailVerify(z.object({ token: z.string() }).parse(await c.req.json()).token) }));

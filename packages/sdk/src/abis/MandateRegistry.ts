@@ -872,6 +872,17 @@ export const MandateRegistryAbi = [
   },
   {
     "type": "error",
+    "name": "MandateAlreadyOver",
+    "inputs": [
+      {
+        "name": "mandateId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "NotInitializing",
     "inputs": []
   },
@@ -926,6 +937,11 @@ export const MandateRegistryAbi = [
   {
     "type": "error",
     "name": "ZeroAdmin",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ZeroHolder",
     "inputs": []
   }
 ] as const;

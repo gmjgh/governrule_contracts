@@ -14,6 +14,8 @@ abstract contract ArmyDocumentAccess is Ownable {
     error NotDocumentParty();
     error InvalidState();
     error ZeroAddress();
+    /// Separation of duties: the person who wrote or approved a document cannot also review, approve or pay it.
+    error SamePerson();
 
     constructor(UkrainianArmyRanks army_, address initialOwner) Ownable(initialOwner) {
         if (address(army_) == address(0)) revert ZeroAddress();
@@ -197,6 +199,7 @@ contract Reports is ArmyDocumentAccess {
     ) external onlyRankAtLeast(UkrainianArmyRanks.Rank.Lieutenant) {
         Report storage report = reports[reportId];
         if (report.state != ReviewState.Submitted) revert InvalidState();
+        if (report.author == msg.sender) revert SamePerson();
 
         report.state = accepted ? ReviewState.Accepted : ReviewState.Rejected;
         report.reviewedBy = msg.sender;
@@ -474,6 +477,7 @@ contract Invoices is ArmyDocumentAccess {
     {
         Invoice storage invoice = invoices[invoiceId];
         if (invoice.state != InvoiceState.Submitted) revert InvalidState();
+        if (invoice.submitter == msg.sender) revert SamePerson();
 
         invoice.state = approved ? InvoiceState.Approved : InvoiceState.Rejected;
         invoice.approvedBy = msg.sender;
@@ -484,6 +488,7 @@ contract Invoices is ArmyDocumentAccess {
     function markInvoicePaid(uint256 invoiceId) external onlyRankAtLeast(UkrainianArmyRanks.Rank.Major) {
         Invoice storage invoice = invoices[invoiceId];
         if (invoice.state != InvoiceState.Approved) revert InvalidState();
+        if (invoice.submitter == msg.sender || invoice.approvedBy == msg.sender) revert SamePerson();
 
         invoice.state = InvoiceState.Paid;
         invoice.paidBy = msg.sender;

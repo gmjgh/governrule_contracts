@@ -3,6 +3,8 @@ pragma solidity ^0.8.26;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 
 /// @title ValidatorRegistry
 /// @notice Open validator admission for Universitas: anyone can apply with a stake in native uCredit; an on-chain
@@ -41,6 +43,7 @@ contract ValidatorRegistry is Ownable, ReentrancyGuard {
     event Removed(address indexed validator, string reason);
     event Slashed(address indexed validator, uint256 amount, address to);
     event StakeWithdrawn(address indexed validator, address indexed operator, uint256 amount);
+    event ApplicationWithdrawn(address indexed validator, address indexed operator, uint256 amount);
     event ParametersSet(uint256 minStake, uint64 unbondingPeriod, uint256 maxValidators);
 
     error InvalidState();
@@ -50,6 +53,7 @@ contract ValidatorRegistry is Ownable, ReentrancyGuard {
     error NotOperator();
     error StillUnbonding();
     error TransferFailed();
+    error NotValidatorKey();
 
     constructor(
         address governance,
@@ -73,8 +77,21 @@ contract ValidatorRegistry is Ownable, ReentrancyGuard {
         _setParameters(minStake_, unbondingPeriod_, maxValidators_);
     }
 
-    /// @notice Apply to validate. `validator` is the node's signing address; the stake is paid in native uCredit.
-    function applyToValidate(address validator, string calldata metadataURI) external payable {
+    /// @notice What the node's key signs (EIP-191) to apply with this operator, on this chain and registry.
+    function applicationDigest(address operator) public view returns (bytes32) {
+        return MessageHashUtils.toEthSignedMessageHash(
+            keccak256(abi.encode("universitas-validator-application", block.chainid, address(this), operator))
+        );
+    }
+
+    /// @notice Apply to validate. `validator` is the node's signing address and `nodeSignature` its signature of
+    /// `applicationDigest(msg.sender)`, so nobody can claim another node's address; the stake is paid in uCredit.
+    function applyToValidate(address validator, string calldata metadataURI, bytes calldata nodeSignature)
+        external
+        payable
+    {
+        (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(applicationDigest(msg.sender), nodeSignature);
+        if (err != ECDSA.RecoverError.NoError || signer != validator) revert NotValidatorKey();
         Validator storage v = _validators[validator];
         if (v.state == State.Applied || v.state == State.Active) revert InvalidState();
         if (v.state == State.Removed && v.stake > 0) revert InvalidState(); // withdraw the old stake first
@@ -83,6 +100,19 @@ contract ValidatorRegistry is Ownable, ReentrancyGuard {
             Validator({state: State.Applied, operator: msg.sender, stake: msg.value, removedAt: 0, metadataURI: metadataURI});
         _applicants.push(validator);
         emit Applied(validator, msg.sender, msg.value, metadataURI);
+    }
+
+    /// @notice The operator takes back an application that was not admitted, with its stake, at once.
+    function withdrawApplication(address validator) external nonReentrant {
+        Validator storage v = _validators[validator];
+        if (msg.sender != v.operator) revert NotOperator();
+        if (v.state != State.Applied) revert InvalidState();
+        uint256 amount = v.stake;
+        address operator = v.operator;
+        delete _validators[validator];
+        (bool ok,) = operator.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+        emit ApplicationWithdrawn(validator, operator, amount);
     }
 
     function admit(address validator) external onlyOwner {

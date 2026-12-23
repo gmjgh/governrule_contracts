@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {DistinctAddresses} from "../libraries/DistinctAddresses.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
@@ -142,6 +143,7 @@ contract MultiRoundElection is
             address(config.electorate) == address(0) || candidates.length == 0 || config.votingDuration == 0
                 || config.turnoutBps > BPS || config.round1Bps > BPS || config.runoffBps > BPS
                 || (config.mode == Mode.CommitReveal) != (config.revealDuration > 0) || config.start < block.timestamp
+                || !DistinctAddresses.check(candidates)
         ) revert InvalidConfig();
 
         uint64 snapshot = uint64(block.number - 1);
@@ -251,7 +253,8 @@ contract MultiRoundElection is
             if (tieSecond) return _fail(electionId, e, FailReason.TieForRunoff);
             _runoffCandidates[electionId] = [first, second];
             e.round = 2;
-            e.roundStart = closesAt + e.config.runoffDelay;
+            // the runoff's delay counts from when round one was actually closed, so a late close cannot shorten it
+            e.roundStart = uint64(block.timestamp) + e.config.runoffDelay; // closing always comes after closesAt
             uint256[] memory pair = new uint256[](2);
             pair[0] = first;
             pair[1] = second;
@@ -331,24 +334,30 @@ contract MultiRoundElection is
             uint256 b = tally[electionId][2][pair[1]];
             return a >= b ? (pair[0], a, pair[1], b, false) : (pair[1], b, pair[0], a, false);
         }
+        // Two passes, so that the result does not depend on the order of the candidates: the leader (lowest index
+        // among equals), then the best of the rest and how many of the rest share that count.
         first = type(uint256).max;
         second = type(uint256).max;
         for (uint256 i = 0; i < n; ++i) {
             uint256 v = tally[electionId][round][i];
             if (first == type(uint256).max || v > firstVotes) {
-                second = first;
-                secondVotes = firstVotes;
-                tieSecond = false;
                 first = i;
                 firstVotes = v;
-            } else if (second == type(uint256).max || v > secondVotes) {
-                second = i;
-                secondVotes = v;
-                tieSecond = false;
-            } else if (v == secondVotes) {
-                tieSecond = true;
             }
         }
+        uint256 sharing;
+        for (uint256 i = 0; i < n; ++i) {
+            if (i == first) continue;
+            uint256 v = tally[electionId][round][i];
+            if (second == type(uint256).max || v > secondVotes) {
+                second = i;
+                secondVotes = v;
+                sharing = 1;
+            } else if (v == secondVotes) {
+                ++sharing;
+            }
+        }
+        tieSecond = sharing > 1;
     }
 
     function _decide(uint256 electionId, Election storage e, uint256 candidateIndex, uint256 votes) internal {

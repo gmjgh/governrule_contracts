@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {DistinctAddresses} from "../libraries/DistinctAddresses.sol";
 import {GovernedUpgradeable} from "../core/GovernedUpgradeable.sol";
 import {HistoryWriter} from "../core/HistoryWriter.sol";
 import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
@@ -187,6 +188,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     ) external onlyRole(ORGANISER_ROLE) returns (uint256 electionId) {
         if (
             address(config.electorate) == address(0) || candidates.length < 2 || trustees.length == 0
+                || !DistinctAddresses.check(candidates)
                 || config.votingDuration == 0 || config.decryptionDuration == 0 || config.turnoutBps > BPS
                 || config.precision == 0 || config.precision > MAX_PRECISION || config.publicKeyHash == bytes32(0)
                 || config.start < block.timestamp

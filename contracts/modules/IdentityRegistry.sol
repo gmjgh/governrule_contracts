@@ -65,7 +65,9 @@ contract IdentityRegistry is GovernedUpgradeable, HistoryWriter {
         address previous = accountOfIdentity[identityCommitment];
         if (previous != address(0) && previous != account) {
             Binding storage old = _bindings[previous][providerId];
-            if (!old.revoked) {
+            // revoke the previous account's binding only if it is still this identity: it may have been bound to
+            // another identity since, which must stay valid
+            if (!old.revoked && old.identityCommitment == identityCommitment) {
                 old.revoked = true;
                 emit IdentityRevoked(previous, providerId, keccak256("rebound"));
             }
@@ -73,6 +75,11 @@ contract IdentityRegistry is GovernedUpgradeable, HistoryWriter {
 
         Binding storage b = _bindings[account][providerId];
         if (b.verifiedAt == 0) _providersOf[account].push(providerId);
+        // this account's earlier identity for the provider no longer points here
+        if (b.identityCommitment != bytes32(0) && b.identityCommitment != identityCommitment
+                && accountOfIdentity[b.identityCommitment] == account) {
+            delete accountOfIdentity[b.identityCommitment];
+        }
         uint64 expiresAt = p.validitySeconds == 0 ? 0 : uint64(block.timestamp) + p.validitySeconds;
         _bindings[account][providerId] =
             Binding(providerId, identityCommitment, uint64(block.timestamp), expiresAt, false);

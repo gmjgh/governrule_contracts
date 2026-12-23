@@ -8,6 +8,11 @@ import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenSt
 import {IHierarchyVotingDelay} from "../interfaces/IHierarchyVotingDelay.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
+/// @dev Optional on a structure: how many members a unit has.
+interface IMemberCount {
+    function memberCount(bytes32 contextId) external view returns (uint256);
+}
+
 /// @notice Configurable rulebook for any structure implementing IHierarchyTokenStructure.
 /// @dev When the structure also implements IHierarchyTokenStructureSnapshots (announced through ERC-165),
 /// eligibility, weights and the quorum base are read at the proposal's snapshot block. Otherwise the live values
@@ -36,6 +41,10 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
     /// an action meant for the whole organisation, because quorum and weights are those of the chosen unit.
     mapping(bytes32 actionId => mapping(bytes32 contextId => bool)) public allowedContexts;
     mapping(bytes32 actionId => bool) public anyContext;
+    /// @notice The fewest members the unit must have for the action to be proposed there. Quorum is a share of the
+    /// unit's members, so without a floor the first members enrolled in a new or near-empty unit could pass the
+    /// action alone. Needs a structure that reports member counts; 0 means no floor.
+    mapping(bytes32 actionId => uint256) public minimumMembers;
 
     event RuleConfigured(bytes32 indexed actionId, RuleConfig config);
     event VotingDelaySet(bytes32 indexed actionId, uint64 delay);
@@ -43,6 +52,7 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
     event ActionTargetSelectorSet(bytes32 indexed actionId, address indexed target, bytes4 indexed selector, bool allowed);
     event ActionContextSet(bytes32 indexed actionId, bytes32 indexed contextId, bool allowed);
     event ActionAnyContextSet(bytes32 indexed actionId, bool allowed);
+    event MinimumMembersSet(bytes32 indexed actionId, uint256 members);
 
     error InvalidConfiguration();
 
@@ -101,6 +111,11 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
         emit ActionAnyContextSet(actionId, allowed);
     }
 
+    function setMinimumMembers(bytes32 actionId, uint256 members) external onlyOwner {
+        minimumMembers[actionId] = members;
+        emit MinimumMembersSet(actionId, members);
+    }
+
     function votingPeriod(address structure, bytes32, bytes32 actionId) external view returns (uint64) {
         if (structure != address(structureToken)) return 0;
         return ruleConfigs[actionId].votingPeriod;
@@ -137,7 +152,18 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
         RuleConfig memory config = ruleConfigs[proposal.actionId];
         if (!config.exists) return false;
         if (!anyContext[proposal.actionId] && !allowedContexts[proposal.actionId][proposal.contextId]) return false;
-        if (structureToken.memberVotingWeight(proposal.proposer, proposal.contextId) < config.minimumProposerWeight) {
+        uint256 floor = minimumMembers[proposal.actionId];
+        if (floor > 0 && !proposal.atExecution) {
+            try IMemberCount(address(structureToken)).memberCount(proposal.contextId) returns (uint256 members) {
+                if (members < floor) return false;
+            } catch {
+                return false; // a floor that cannot be checked refuses the proposal
+            }
+        }
+        if (
+            !proposal.atExecution
+                && structureToken.memberVotingWeight(proposal.proposer, proposal.contextId) < config.minimumProposerWeight
+        ) {
             return false;
         }
 
