@@ -235,6 +235,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (index == 0) delete _publicKeyChunks[electionId]; // index 0 restarts an upload that went wrong
         else if (index != chunks.length) revert InvalidConfig();
         if (index >= MAX_KEY_CHUNKS) revert TooManyKeyChunks();
+        if (chunk.length == 0) revert InvalidConfig(); // the precompile refuses empty chunks
         chunks.push(BlobStore.write(chunk));
     }
 

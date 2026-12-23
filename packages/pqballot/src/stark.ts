@@ -15,15 +15,35 @@ interface Exports {
   stark_free_result(ptr: number): void;
   stark_prove(params: number, pk: number, pkLen: number, choice: number, election: bigint, voter: number, seed: number): number;
   stark_verify(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, voter: number): number;
+  stark_verify_chain(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, voter: number, allowDev: number): number;
 }
 
 let stark: { x: Exports; mem: WasmMemory } | null = null;
+let compiled: WebAssembly.Module | null = null;
 
-/** Loads the proof module (wasm/pqballot-stark.wasm, about 0.9 MB). In a browser pass fetch(url) of that file. */
-export async function initStark(source?: BufferSource | Response | Promise<Response>) {
-  const { instance } = await WebAssembly.instantiate(await loadWasmBytes("pqballot-stark.wasm", source), {});
+function instantiate() {
+  const instance = new WebAssembly.Instance(compiled!, {});
   const x = instance.exports as unknown as Exports;
   stark = { x, mem: new WasmMemory(() => x.memory, x.stark_alloc, x.stark_dealloc, x.stark_free_result) };
+}
+
+/** Loads the proof module (wasm/pqballot-stark.wasm, about 1 MB). In a browser pass fetch(url) of that file. */
+export async function initStark(source?: BufferSource | Response | Promise<Response>) {
+  compiled = await WebAssembly.compile(await loadWasmBytes("pqballot-stark.wasm", source));
+  instantiate();
+}
+
+/**
+ * Runs a call into the module. A WebAssembly trap leaves the instance's memory and stack in an unknown state, so the
+ * instance is replaced afterwards: one malformed input must not break later calls.
+ */
+function guarded<T>(f: () => T): T {
+  try {
+    return f();
+  } catch (e) {
+    if (e instanceof WebAssembly.RuntimeError && compiled) instantiate();
+    throw e;
+  }
 }
 
 /** True when ballots of this scheme can carry a validity proof. */
@@ -61,28 +81,40 @@ export function castProvenBallot(schemeId: string, publicKey: Uint8Array, choice
   if (!supportsProofs(scheme)) throw new Error(`${schemeId} does not support ballot proofs`);
   const { x, mem } = need();
   const seed = randomBytes(32);
-  const out = unwrap(
+  const out = guarded(() => unwrap(
     mem.call([paramsBytes(scheme.params), publicKey, voterBytes(voter), seed], ([[pp], [kp, kl], [vp], [sp]]) =>
       x.stark_prove(pp, kp, kl, choice === null ? 0xffffffff : choice, electionId, vp, sp),
     ),
-  );
+  ));
   const ctLen = new DataView(out.buffer, out.byteOffset, 4).getUint32(0, true);
   const ciphertext = out.slice(4, 4 + ctLen);
   return { ballot: encodeBallot(scheme.id, ciphertext), proof: out.slice(4 + ctLen) };
 }
 
-/** Checks a ballot's proof. Returns null when it is valid, or the reason it is not. */
+/**
+ * Checks a ballot's proof with the same rules as the chain's precompile (fixed parameter set, key on the common
+ * reference string, 1 to 64 candidates, exact sizes), so the relayer and the tally accept exactly what the chain
+ * accepts. The insecure dev parameters are accepted only for the insecure dev scheme. Returns null when the proof is
+ * valid, or the reason it is not.
+ */
 export function verifyBallotProof(publicKey: Uint8Array, ballot: Uint8Array, proof: Uint8Array, electionId: bigint, voter: string): string | null {
-  const { schemeId, ciphertext } = decodeBallot(ballot);
+  let schemeId: string, ciphertext: Uint8Array;
+  try {
+    ({ schemeId, ciphertext } = decodeBallot(ballot));
+  } catch (e) {
+    return `not a ballot envelope: ${(e as Error).message}`;
+  }
   const scheme = getScheme(schemeId);
   if (!supportsProofs(scheme)) return `${schemeId} does not support ballot proofs`;
-  const { x, mem } = need();
   try {
-    unwrap(
-      mem.call([paramsBytes(scheme.params), publicKey, ciphertext, proof, voterBytes(voter)], ([[pp], [kp, kl], [cp, cl], [rp, rl], [vp]]) =>
-        x.stark_verify(pp, kp, kl, cp, cl, rp, rl, electionId, vp),
-      ),
-    );
+    guarded(() => {
+      const { x, mem } = need();
+      return unwrap(
+        mem.call([paramsBytes(scheme.params), publicKey, ciphertext, proof, voterBytes(voter)], ([[pp], [kp, kl], [cp, cl], [rp, rl], [vp]]) =>
+          x.stark_verify_chain(pp, kp, kl, cp, cl, rp, rl, electionId, vp, scheme.params.insecure ? 1 : 0),
+        ),
+      );
+    });
     return null;
   } catch (e) {
     return (e as Error).message;

@@ -30,7 +30,7 @@ const VOTERS = [
 const SCHEME = "hybrid(lwe-regev-v1:dev-n128+lwe-regev-v1:dev-n96)";
 
 suite("post-quantum encrypted election on devnet", () => {
-  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000", RELAY_PER_CLIENT_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
   const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
   const chain = { id: 31337, name: "devnet", nativeCurrency: { name: "uCredit", symbol: "uCR", decimals: 18 }, rpcUrls: { default: { http: [rpc!] } } };
   const pub = createPublicClient({ chain, transport: http(rpc ?? "http://127.0.0.1:8545") }); // not used when skipped

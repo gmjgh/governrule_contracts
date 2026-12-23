@@ -322,11 +322,18 @@ keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be 
   checks every counted ballot's proof and leaves out ballots without a valid one (tested: a voter who re-votes
   directly with an unproven ballot is left out). Trustees must load the proof module to tally.
 - **Relayer:** the API also refuses to relay a ballot without a valid proof, before paying for it.
-- **Cost:** about 0.15 s of CPU per ballot on each validator with A in memory (0.5 s without). The precompile
-  charges 9,000,000 gas plus 8 per input byte, about 60 million gas per second of verification. A proven ballot
-  transaction needs about 25 to 28 million gas, most of it the proof as calldata (EIP-7623 prices data-heavy
-  transactions at 40 gas per byte), so the example genesis uses a 100 million gas limit: about three ballots per
-  2-second block, roughly 5,000 an hour. The relayer account must be exempt with a per-block quota above that.
+- **Cost:** about 0.15 s of CPU per ballot on each validator with A in memory (0.5 s without; about 0.2 s with 64
+  candidates). The precompile charges 9,000,000 gas plus 8 per input byte plus 60,000 per key chunk, about 60 million
+  gas per second of verification. A proven ballot transaction with 2 candidates needs about 25 million gas: about 14
+  million for the precompile, 5 million of calldata (EIP-7623's floor is lower here and does not apply) and the rest
+  for execution and logs. The example genesis uses a 100 million gas limit: about three ballots per 2-second block,
+  roughly 5,000 an hour. The relayer account must be exempt with a per-block quota above one ballot.
+- **One matrix A for all elections.** The chain's check accepts only keys built on a common reference string (A is
+  derived from a fixed label and the parameters), so validators can keep A in memory. This is sound for LWE (many
+  secrets with one public A is standard, and nobody chose A), but the lattice never changes: any expensive
+  preprocessing an attacker does against A is paid once and reused against every key and ballot for the life of the
+  system, which is why Kyber and FrodoKEM derive A per key. Rotating A means registering a new scheme (a new label),
+  which the scheme registry already supports; a rotation every few years is a reasonable policy to state.
 
 ### 13.5 Noise-flooding margin and the choice of Goldilocks (decision of 22 December 2026, corrected after review)
 

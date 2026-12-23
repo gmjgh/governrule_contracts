@@ -333,6 +333,8 @@ contract HierarchyVoting is
         if (block.timestamp < proposal.voteStart) return ProposalState.Pending;
         if (block.timestamp <= proposal.voteEnd) return ProposalState.Active;
         if (!_quorumReached(proposal) || !_voteSucceeded(proposal)) return ProposalState.Defeated;
+        // a proposal whose rules governance has since withdrawn can no longer be executed
+        if (!approvedRules[proposal.structure][address(proposal.rules)]) return ProposalState.Defeated;
         return ProposalState.Succeeded;
     }
 

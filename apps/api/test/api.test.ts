@@ -12,7 +12,7 @@ const RELAYER = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab3
 const COUNCIL_MEMBER = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 
 suite("api on devnet", () => {
-  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
+  const app = createApp(loadConfig({ RPC_URL: rpc, DEPLOYMENT_FILE: "../../deployments/31337.json", RELAYER_PRIVATE_KEY: RELAYER, RELAY_POLICY: "open", RELAY_PER_MINUTE: "1000", RELAY_PER_CLIENT_PER_MINUTE: "1000" } as NodeJS.ProcessEnv));
   const get = async (path: string) => (await app.request(path)).json() as Promise<any>;
 
   it("serves health and OpenAPI", async () => {

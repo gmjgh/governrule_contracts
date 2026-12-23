@@ -18,6 +18,13 @@ const Env = z.object({
   /** Relayed transactions per signer per minute, and the most gas one relayed request may ask for. */
   RELAY_PER_MINUTE: z.coerce.number().int().min(1).default(10),
   RELAY_MAX_GAS: z.coerce.bigint().default(20_000_000n),
+  /**
+   * How many reverse proxies in front of the API add an x-forwarded-for entry. 0: the API is reached directly and the
+   * client is the socket's address; 1: one proxy, the client is the last entry; and so on.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  /** Requests to the relay endpoints per client address per minute, before any signature or chain lookup. */
+  RELAY_PER_CLIENT_PER_MINUTE: z.coerce.number().int().min(1).default(60),
   /** Chat requests per client per minute (the chat pays for a language model). */
   CHAT_PER_MINUTE: z.coerce.number().int().min(1).default(10),
   CORS_ORIGIN: z.string().default("*"),

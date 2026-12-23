@@ -110,7 +110,14 @@ contract DeployUniversity is Script {
         identity = IdentityRegistry(
             _proxy(address(new IdentityRegistry()), abi.encodeCall(IdentityRegistry.initialize, (admin)))
         );
-        gas = new GasExemptionRegistry(admin, 5_000_000, 50_000_000, 7_200);
+        // The Universitas client reads only the registry predeployed in its genesis (`gasexemptionregistry`), so on
+        // that chain the script uses it; its genesis owner key must run this script. Elsewhere it deploys one.
+        if (block.chainid == UNIVERSITAS_CHAIN_ID) {
+            gas = GasExemptionRegistry(vm.envOr("GAS_EXEMPTION_REGISTRY", GENESIS_GAS_EXEMPTION_REGISTRY));
+            require(gas.owner() == admin, "run with the owner key of the genesis gas-exemption registry");
+        } else {
+            gas = new GasExemptionRegistry(admin, 60_000_000, 2_000_000_000, 7_200);
+        }
         address[] memory initialValidators = new address[](1);
         initialValidators[0] = admin;
         validators = new ValidatorRegistry(admin, initialValidators, 1_000 ether, 14 days, 25);
@@ -136,7 +143,7 @@ contract DeployUniversity is Script {
         UniversityModel.configure(org);
         UniversityModel.configureMandates(mandates);
         // The chain's rule looks at the transaction's sender, so the relayer account is what must be exempt, with a
-        // per-block quota large enough for proven ballots (about 15M gas of calldata and verification each).
+        // per-block quota large enough for proven ballots (about 25M gas each, mostly the proof check and calldata).
         // DEVNET default: the API tests' relayer key. Set RELAYER_ADDRESS for any real network.
         gas.setExemption(vm.envOr("RELAYER_ADDRESS", address(0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC)), true, 60_000_000, 0, 0);
         identity.setProvider(keccak256("identity.university-sso"), "university-sso", true, 365 days);
@@ -248,6 +255,7 @@ contract DeployUniversity is Script {
     }
 
     uint256 internal constant UNIVERSITAS_CHAIN_ID = 72028;
+    address internal constant GENESIS_GAS_EXEMPTION_REGISTRY = 0x0000000000000000000000000000000000E7e000;
     // The 48-byte parameter block of lwe-regev-v1:n4096-goldilocks (paramsBytes in the pqballot package).
     bytes internal constant N4096_GOLDILOCKS_PARAMS =
         hex"0010000001000000150000002800000001000000ffffffff000000000000000000001000000000000000000000000000";
@@ -321,6 +329,7 @@ contract DeployUniversity is Script {
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");
+        console2.log("      and gas-exemption ownership: gas.transferOwnership(hierarchyVoting)");
     }
 
     function _proxy(address implementation, bytes memory init) internal returns (address) {

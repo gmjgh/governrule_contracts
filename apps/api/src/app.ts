@@ -39,9 +39,13 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   // Fixed-window counters in memory: enough to stop one signer or client from draining the relayer or the chat.
   // Only expired windows are dropped, so flooding the map with new keys cannot reset anyone's counter.
   const windows = new Map<string, { start: number; count: number }>();
+  let lastSweep = 0;
   const allow = (bucket: string, perMinute: number) => {
     const now = Date.now();
-    if (windows.size > 100_000) for (const [k, w] of windows) if (now - w.start > 60_000) windows.delete(k);
+    if (windows.size > 100_000 && now - lastSweep > 1_000) {
+      lastSweep = now; // at most one sweep a second, however many requests arrive
+      for (const [k, w] of windows) if (now - w.start > 60_000) windows.delete(k);
+    }
     const w = windows.get(bucket);
     if (!w || now - w.start > 60_000) {
       if (windows.size > 200_000) return false; // still full of live windows: refuse rather than forget them
@@ -51,16 +55,26 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     w.count += 1;
     return w.count <= perMinute;
   };
-  // The client is the address the nearest proxy saw (the last x-forwarded-for entry), which a caller cannot choose.
-  const clientOf = (c: { req: { header: (n: string) => string | undefined } }) => c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() || "local";
+  // The client address: the socket's peer when the API is reached directly, otherwise the entry the trusted proxy
+  // nearest the client added (counting TRUST_PROXY_HOPS from the end), which the caller cannot choose.
+  const clientOf = (c: { req: { header: (n: string) => string | undefined }; env?: unknown }) => {
+    if (config.TRUST_PROXY_HOPS > 0) {
+      const hops = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+      return hops.at(-config.TRUST_PROXY_HOPS) ?? "unknown";
+    }
+    const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket;
+    return socket?.remoteAddress ?? "local";
+  };
   /** Refusal reason, or null when the relayer may pay for this signer. */
   const relayRefusal = async (signer: Address, key: string | undefined, gas: bigint): Promise<string | null> => {
     if (gas > config.RELAY_MAX_GAS) return `a relayed request may ask for at most ${config.RELAY_MAX_GAS} gas`;
     if (hasKey(key)) return null;
+    // identity first, so that throwaway signers never get a counter of their own
+    if (config.RELAY_POLICY !== "open" && !(await client.identityStatus(signer)).verified) {
+      return "the relayer pays only for verified accounts: sign in first";
+    }
     if (!allow(`relay:${signer.toLowerCase()}`, config.RELAY_PER_MINUTE)) return "too many relayed requests from this account; try again in a minute";
-    if (config.RELAY_POLICY === "open") return null;
-    const status = await client.identityStatus(signer);
-    return status.verified ? null : "the relayer pays only for verified accounts: sign in first";
+    return null;
   };
   const requireKey = (key: string | undefined) => {
     if (config.apiKeys.length > 0 && !hasKey(key)) throw new Error("unauthorised: missing or wrong x-api-key");
@@ -139,6 +153,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
 
   // ---------------------------------------------------------------- relayer (gasless for the voter)
   app.post("/relay/ballot", async (c) => {
+    if (!hasKey(c.req.header("x-api-key")) && !allow(`relay-client:${clientOf(c)}`, config.RELAY_PER_CLIENT_PER_MINUTE)) {
+      return c.json({ error: "too many requests; try again in a minute" }, 429);
+    }
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
     const b = z.object({ proposalId: z.coerce.bigint(), support: z.number().int().min(0).max(2), voter: addr, reason: z.string().default(""), signature: sig }).parse(await c.req.json());
     const refusal = await relayRefusal(b.voter as Address, c.req.header("x-api-key"), 0n);
@@ -146,6 +163,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return json(c, await relayer.relayBallot({ ...b, voter: b.voter as Address, signature: b.signature as Hex }));
   });
   app.post("/relay/forward", async (c) => {
+    if (!hasKey(c.req.header("x-api-key")) && !allow(`relay-client:${clientOf(c)}`, config.RELAY_PER_CLIENT_PER_MINUTE)) {
+      return c.json({ error: "too many requests; try again in a minute" }, 429);
+    }
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
     const b = z
       .object({

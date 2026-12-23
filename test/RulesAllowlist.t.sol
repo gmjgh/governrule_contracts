@@ -75,7 +75,8 @@ contract RulesAllowlistTest is Test {
         voting.setRulesApproved(address(0), address(rogue), false);
         vm.warp(block.timestamp + 2);
         vm.prank(attacker);
-        vm.expectRevert(abi.encodeWithSelector(HierarchyVoting.RulesNotApproved.selector, address(0), address(rogue)));
+        assertEq(uint8(voting.state(id)), uint8(HierarchyVoting.ProposalState.Defeated));
+        vm.expectRevert(HierarchyVoting.ProposalNotExecutable.selector);
         voting.execute(id);
         assertEq(attacker.balance, 0);
     }
