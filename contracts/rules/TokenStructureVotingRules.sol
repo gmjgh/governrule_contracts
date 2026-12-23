@@ -31,11 +31,18 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
     mapping(bytes32 actionId => RuleConfig) public ruleConfigs;
     mapping(bytes32 actionId => mapping(address target => bool)) public allowedTargets;
     mapping(bytes32 actionId => mapping(address target => mapping(bytes4 selector => bool))) public allowedTargetSelectors;
+    /// @notice The units (voting contexts) in which an action may be proposed. An action with none listed can be
+    /// proposed in no unit, unless `anyContext` is set for it: otherwise the only member of a tiny unit could pass
+    /// an action meant for the whole organisation, because quorum and weights are those of the chosen unit.
+    mapping(bytes32 actionId => mapping(bytes32 contextId => bool)) public allowedContexts;
+    mapping(bytes32 actionId => bool) public anyContext;
 
     event RuleConfigured(bytes32 indexed actionId, RuleConfig config);
     event VotingDelaySet(bytes32 indexed actionId, uint64 delay);
     event ActionTargetSet(bytes32 indexed actionId, address indexed target, bool allowed);
     event ActionTargetSelectorSet(bytes32 indexed actionId, address indexed target, bytes4 indexed selector, bool allowed);
+    event ActionContextSet(bytes32 indexed actionId, bytes32 indexed contextId, bool allowed);
+    event ActionAnyContextSet(bytes32 indexed actionId, bool allowed);
 
     error InvalidConfiguration();
 
@@ -82,6 +89,18 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
         emit ActionTargetSelectorSet(actionId, target, selector, allowed);
     }
 
+    function setActionContext(bytes32 actionId, bytes32 contextId, bool allowed) external onlyOwner {
+        allowedContexts[actionId][contextId] = allowed;
+        emit ActionContextSet(actionId, contextId, allowed);
+    }
+
+    /// @notice Lets an action be proposed in any unit, each unit deciding for itself (for example a unit's own
+    /// minutes). Never set this for an action whose effect reaches beyond the proposing unit.
+    function setActionAnyContext(bytes32 actionId, bool allowed) external onlyOwner {
+        anyContext[actionId] = allowed;
+        emit ActionAnyContextSet(actionId, allowed);
+    }
+
     function votingPeriod(address structure, bytes32, bytes32 actionId) external view returns (uint64) {
         if (structure != address(structureToken)) return 0;
         return ruleConfigs[actionId].votingPeriod;
@@ -117,6 +136,7 @@ contract TokenStructureVotingRules is Ownable, IHierarchyVotingRules, IHierarchy
 
         RuleConfig memory config = ruleConfigs[proposal.actionId];
         if (!config.exists) return false;
+        if (!anyContext[proposal.actionId] && !allowedContexts[proposal.actionId][proposal.contextId]) return false;
         if (structureToken.memberVotingWeight(proposal.proposer, proposal.contextId) < config.minimumProposerWeight) {
             return false;
         }

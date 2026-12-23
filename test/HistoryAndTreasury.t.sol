@@ -185,6 +185,20 @@ contract HistoryAndTreasuryTest is Test {
         treasury.claimAllowance(SSO);
     }
 
+    // Review 4: one wallet verified by two allowance providers still claims once per period.
+    function test_oneWalletTwoProvidersClaimsOnce() public {
+        vm.prank(admin);
+        treasury.setAllowanceProvider(EMAIL, true);
+        _verify(alice, SSO, "alice");
+        _verify(alice, EMAIL, "alice@example.org");
+        vm.prank(alice);
+        treasury.claimAllowance(SSO);
+        assertFalse(treasury.canClaim(alice, EMAIL));
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(UCreditTreasury.AlreadyClaimed.selector, 0));
+        treasury.claimAllowance(EMAIL);
+    }
+
     function test_emailOnlyAndUnverifiedCannotClaim() public {
         _verify(bob, EMAIL, "bob@example.org");
         vm.prank(bob);

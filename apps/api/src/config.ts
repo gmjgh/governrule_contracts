@@ -23,6 +23,13 @@ const Env = z.object({
    * client is the socket's address; 1: one proxy, the client is the last entry; and so on.
    */
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  /**
+   * Addresses of the trusted reverse proxies, comma-separated. When set, x-forwarded-for is read only on requests
+   * whose socket peer is one of them; a request that reaches the API port directly is counted by its own address.
+   */
+  TRUSTED_PROXIES: z.string().default("").transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
+  /** Requests to the tally endpoints (encrypted sum, verify) per client per minute; results are cached per block. */
+  TALLY_PER_MINUTE: z.coerce.number().int().min(1).default(10),
   /** Requests to the relay endpoints per client address per minute, before any signature or chain lookup. */
   RELAY_PER_CLIENT_PER_MINUTE: z.coerce.number().int().min(1).default(60),
   /** Chat requests per client per minute (the chat pays for a language model). */

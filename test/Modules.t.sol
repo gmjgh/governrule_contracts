@@ -147,6 +147,7 @@ contract ModulesTest is UniversityFixture {
                 minimumProposerWeight: 1
             })
         );
+        rules.setActionContext(ISSUE_REGULATION, COUNCIL, true);
         rules.setActionTarget(ISSUE_REGULATION, address(records), true);
         rules.setActionTargetSelector(ISSUE_REGULATION, address(records), RecordRegistry.issue.selector, true);
         rules.setActionTarget(ISSUE_REGULATION, address(voting), true);

@@ -90,6 +90,16 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => address[]) private _publicKeyChunks;
     mapping(uint256 electionId => bool) public publicKeyStored;
     mapping(uint256 electionId => mapping(address voter => uint256)) public ballotsCastBy;
+    /// Each trustee confirms that the election's key hash is the hash of the joint key built from the trustees'
+    /// public shares, so the organiser alone cannot substitute a key whose secret it knows. Voting needs all of them.
+    mapping(uint256 electionId => mapping(address trustee => bool)) public keyConfirmedBy;
+    mapping(uint256 electionId => uint256) public keyConfirmations;
+    /// Before anyone decrypts, every trustee commits to the hash of the encrypted sum it computed itself from the
+    /// ballots in the log. Partial decryptions are accepted only once all commitments agree, so a trustee handed
+    /// something other than the sum (one voter's ballot, say) cannot be made to decrypt it.
+    mapping(uint256 electionId => mapping(address trustee => bytes32)) public sumHashOf;
+    mapping(uint256 electionId => bytes32) public agreedSumHash;
+    mapping(uint256 electionId => uint256) public sumCommitments;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -129,6 +139,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// @dev Emitted for elections without an on-chain verifier, so that trustees and auditors can check every proof
     /// before counting a ballot.
     event BallotProof(uint256 indexed electionId, address indexed voter, bytes32 ballotHash, bytes proof);
+    event PublicKeyConfirmed(uint256 indexed electionId, address indexed trustee);
+    event EncryptedSumCommitted(uint256 indexed electionId, address indexed trustee, bytes32 sumHash);
 
     error InvalidConfig();
     error SchemeNotUsable(bytes32 schemeId);
@@ -148,6 +160,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error TooManyKeyChunks();
     error InvalidTotals();
     error WrongPublicKey();
+    error KeyNotConfirmed();
+    error SumNotAgreed();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {}
@@ -225,6 +239,20 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
     /// @notice Stores the public key on chain in chunks, for elections whose verifier needs it. Organisers or
     /// trustees upload the chunks in order, then `sealPublicKey` checks them against the hash fixed at creation.
+    /// @notice A trustee confirms the key hash fixed at creation, after checking that it is the hash of the joint
+    /// key combined from every trustee's public share. Ballots are accepted only once all trustees have confirmed.
+    function confirmPublicKey(uint256 electionId, bytes32 publicKeyHash) external {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        address trustee = _msgSender();
+        if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (publicKeyHash != e.config.publicKeyHash) revert WrongPublicKey();
+        if (keyConfirmedBy[electionId][trustee]) revert AlreadyPublished();
+        keyConfirmedBy[electionId][trustee] = true;
+        keyConfirmations[electionId] += 1;
+        emit PublicKeyConfirmed(electionId, trustee);
+    }
+
     function storePublicKeyChunk(uint256 electionId, uint256 index, bytes calldata chunk) external {
         Election storage e = _elections[electionId];
         if (e.status != Status.Active) revert NotActive();
@@ -299,6 +327,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         bytes32 schemeId = e.config.schemeId;
         if (schemes.statusOf(schemeId) == CryptoSchemeRegistry.Status.Broken) revert SchemeBroken(schemeId);
         if (ballotSchemeId(ballot) != schemeId) revert WrongScheme();
+        if (keyConfirmations[electionId] != _trustees[electionId].length) revert KeyNotConfirmed();
 
         address voter = _msgSender();
         // cheap checks first: an ineligible caller must not make the chain verify a proof
@@ -339,11 +368,34 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
     // ------------------------------------------------------------------ counting
 
+    /// @notice A trustee commits to keccak256 of the encrypted sum it computed from the ballots in the log. If two
+    /// trustees disagree, the election is disputed and nobody decrypts.
+    function commitEncryptedSum(uint256 electionId, bytes32 sumHash) external {
+        Election storage e = _elections[electionId];
+        _requireDecryptionPhase(e);
+        address trustee = _msgSender();
+        if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (sumHash == bytes32(0)) revert InvalidConfig();
+        if (sumHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+        sumHashOf[electionId][trustee] = sumHash;
+        emit EncryptedSumCommitted(electionId, trustee, sumHash);
+        if (sumCommitments[electionId] == 0) {
+            agreedSumHash[electionId] = sumHash;
+        } else if (agreedSumHash[electionId] != sumHash) {
+            e.status = Status.Disputed;
+            emit ElectionDisputed(electionId);
+            return;
+        }
+        sumCommitments[electionId] += 1;
+    }
+
+    /// @notice A trustee's partial decryption of the agreed encrypted sum (see `commitEncryptedSum`).
     function publishPartialDecryption(uint256 electionId, bytes calldata share) external {
         Election storage e = _elections[electionId];
         _requireDecryptionPhase(e);
         address trustee = _msgSender();
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (sumCommitments[electionId] != _trustees[electionId].length) revert SumNotAgreed();
         if (partialHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
         bytes32 h = keccak256(share);
         partialHashOf[electionId][trustee] = h;

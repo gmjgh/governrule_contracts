@@ -37,33 +37,57 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   });
   const hasKey = (key: string | undefined) => Boolean(key && config.apiKeys.includes(key));
   // Fixed-window counters in memory: enough to stop one signer or client from draining the relayer or the chat.
-  // Only expired windows are dropped, so flooding the map with new keys cannot reset anyone's counter.
-  const windows = new Map<string, { start: number; count: number }>();
-  let lastSweep = 0;
-  const allow = (bucket: string, perMinute: number) => {
-    const now = Date.now();
-    if (windows.size > 100_000 && now - lastSweep > 1_000) {
-      lastSweep = now; // at most one sweep a second, however many requests arrive
-      for (const [k, w] of windows) if (now - w.start > 60_000) windows.delete(k);
-    }
-    const w = windows.get(bucket);
-    if (!w || now - w.start > 60_000) {
-      if (windows.size > 200_000) return false; // still full of live windows: refuse rather than forget them
-      windows.set(bucket, { start: now, count: 1 });
-      return true;
-    }
-    w.count += 1;
-    return w.count <= perMinute;
+  // Only expired windows are dropped, so flooding the map with new keys cannot reset anyone's counter. Each purpose
+  // has its own map, so filling one (say with many client addresses) does not lock anyone out of the others.
+  const limiter = () => {
+    const windows = new Map<string, { start: number; count: number }>();
+    let lastSweep = 0;
+    return (bucket: string, perMinute: number) => {
+      const now = Date.now();
+      if (windows.size > 100_000 && now - lastSweep > 1_000) {
+        lastSweep = now; // at most one sweep a second, however many requests arrive
+        for (const [k, w] of windows) if (now - w.start > 60_000) windows.delete(k);
+      }
+      const w = windows.get(bucket);
+      if (!w || now - w.start > 60_000) {
+        if (windows.size > 200_000) return false; // still full of live windows: refuse rather than forget them
+        windows.set(bucket, { start: now, count: 1 });
+        return true;
+      }
+      w.count += 1;
+      return w.count <= perMinute;
+    };
+  };
+  const limits = { signer: limiter(), client: limiter(), chat: limiter(), tally: limiter() };
+  // IPv6 clients are counted per /64, the block one subscriber usually holds, so rotating addresses inside it
+  // does not give a new counter each time.
+  const clientKey = (address: string) => {
+    const a = address.replace(/^::ffff:/i, "");
+    if (!a.includes(":")) return a;
+    const [head] = a.split("::");
+    const groups = head.split(":").filter(Boolean);
+    const full = a.includes("::") ? [...groups, "0", "0", "0", "0"] : a.split(":");
+    return `${full.slice(0, 4).join(":")}::/64`;
   };
   // The client address: the socket's peer when the API is reached directly, otherwise the entry the trusted proxy
   // nearest the client added (counting TRUST_PROXY_HOPS from the end), which the caller cannot choose.
   const clientOf = (c: { req: { header: (n: string) => string | undefined }; env?: unknown }) => {
-    if (config.TRUST_PROXY_HOPS > 0) {
+    const peer = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
+    const viaProxy = config.TRUST_PROXY_HOPS > 0 && (config.TRUSTED_PROXIES.length === 0 || (peer !== undefined && config.TRUSTED_PROXIES.includes(peer.replace(/^::ffff:/i, ""))));
+    if (viaProxy) {
       const hops = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-      return hops.at(-config.TRUST_PROXY_HOPS) ?? "unknown";
+      return clientKey(hops.at(-config.TRUST_PROXY_HOPS) ?? "unknown");
     }
-    const socket = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket;
-    return socket?.remoteAddress ?? "local";
+    return clientKey(peer ?? "local");
+  };
+  // Runs one relayed request per signer at a time.
+  const queues = new Map<string, Promise<unknown>>();
+  const perSigner = <T>(signer: Address, f: () => Promise<T>): Promise<T> => {
+    const k = signer.toLowerCase();
+    const run = (queues.get(k) ?? Promise.resolve()).catch(() => undefined).then(f);
+    queues.set(k, run);
+    run.finally(() => queues.get(k) === run && queues.delete(k)).catch(() => undefined);
+    return run;
   };
   /** Refusal reason, or null when the relayer may pay for this signer. */
   const relayRefusal = async (signer: Address, key: string | undefined, gas: bigint): Promise<string | null> => {
@@ -73,7 +97,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     if (config.RELAY_POLICY !== "open" && !(await client.identityStatus(signer)).verified) {
       return "the relayer pays only for verified accounts: sign in first";
     }
-    if (!allow(`relay:${signer.toLowerCase()}`, config.RELAY_PER_MINUTE)) return "too many relayed requests from this account; try again in a minute";
+    if (!limits.signer(signer.toLowerCase(), config.RELAY_PER_MINUTE)) return "too many relayed requests from this account; try again in a minute";
     return null;
   };
   const requireKey = (key: string | undefined) => {
@@ -153,7 +177,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
 
   // ---------------------------------------------------------------- relayer (gasless for the voter)
   app.post("/relay/ballot", async (c) => {
-    if (!hasKey(c.req.header("x-api-key")) && !allow(`relay-client:${clientOf(c)}`, config.RELAY_PER_CLIENT_PER_MINUTE)) {
+    if (!hasKey(c.req.header("x-api-key")) && !limits.client(clientOf(c), config.RELAY_PER_CLIENT_PER_MINUTE)) {
       return c.json({ error: "too many requests; try again in a minute" }, 429);
     }
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
@@ -163,7 +187,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     return json(c, await relayer.relayBallot({ ...b, voter: b.voter as Address, signature: b.signature as Hex }));
   });
   app.post("/relay/forward", async (c) => {
-    if (!hasKey(c.req.header("x-api-key")) && !allow(`relay-client:${clientOf(c)}`, config.RELAY_PER_CLIENT_PER_MINUTE)) {
+    if (!hasKey(c.req.header("x-api-key")) && !limits.client(clientOf(c), config.RELAY_PER_CLIENT_PER_MINUTE)) {
       return c.json({ error: "too many requests; try again in a minute" }, 429);
     }
     if (!relayer) return c.json({ error: "relayer not configured" }, 503);
@@ -187,7 +211,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
       const proofRefusal = await checkBallotProof(forward.from, forward.data);
       if (proofRefusal) return c.json({ error: proofRefusal }, 400);
     }
-    return json(c, await relayer.relayForward({ ...b.request, value: String(b.request.value), gas: String(b.request.gas), from: b.request.from as Address, to: b.request.to as Address, data: b.request.data as Hex }, b.signature as Hex));
+    // one request per signer at a time: two copies of one signed request would both pass the checks above, and
+    // the second would only revert on chain after using block space
+    return json(c, await perSigner(forward.from, () => relayer!.relayForward(forward, b.signature as Hex)));
   });
 
   // ---------------------------------------------------------------- ballot proofs
@@ -292,14 +318,36 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     const key = await client.encryptedElectionPublicKey(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
     return key ? c.json({ publicKey: key }) : c.json({ error: "public key not published yet" }, 404);
   });
-  app.get("/encrypted-elections/:id/encrypted-sum", async (c) => json(c, await client.encryptedElectionSum(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
-  app.get("/encrypted-elections/:id/verify", async (c) => json(c, await client.verifyEncryptedResult(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  // Recomputing a tally reads every ballot and may check every proof, so these two are limited per client and
+  // cached per election and block: repeated requests between blocks cost nothing, and concurrent ones share work.
+  const tallyCache = new Map<string, Promise<unknown>>();
+  const cachedTally = async (c: { req: { header: (n: string) => string | undefined }; env?: unknown }, kind: "sum" | "verify", id: bigint) => {
+    if (!hasKey(c.req.header("x-api-key")) && !limits.tally(clientOf(c), config.TALLY_PER_MINUTE)) return null;
+    const block = await client.blockNumber();
+    const k = `${kind}:${id}:${block}`;
+    let p = tallyCache.get(k);
+    if (!p) {
+      if (tallyCache.size > 256) tallyCache.clear();
+      p = kind === "sum" ? client.encryptedElectionSum(id) : client.verifyEncryptedResult(id);
+      tallyCache.set(k, p);
+      p.catch(() => tallyCache.delete(k));
+    }
+    return p;
+  };
+  for (const [path, kind] of [["encrypted-sum", "sum"], ["verify", "verify"]] as const) {
+    app.get(`/encrypted-elections/:id/${path}`, async (c) => {
+      const r = await cachedTally(c, kind, BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))));
+      return r === null ? c.json({ error: "too many requests; try again in a minute" }, 429) : json(c, r);
+    });
+  }
   app.post("/typed-data/encrypted-ballot", async (c) => {
     const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).default("0x") }).parse(await c.req.json());
     const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);
-    // inner call: copies and log data per byte, plus the ballot-proof precompile (9M + 8 per input byte) when there is a proof
+    // inner call: copies and log data per byte, plus the ballot-proof precompile (9M + 8 per input byte + 60k per
+    // key chunk) when there is a proof
     const bytes = (b.ballot.length + b.proof.length - 4) / 2;
-    const gas = 1_500_000n + BigInt(Math.ceil(bytes * 24)) + (b.proof === "0x" ? 0n : 9_500_000n);
+    const chunks = b.proof === "0x" ? 0 : (await client.encryptedElectionKeyChunks(BigInt(b.electionId))).length;
+    const gas = 1_500_000n + BigInt(Math.ceil(bytes * 24)) + (b.proof === "0x" ? 0n : 9_500_000n + 70_000n * BigInt(chunks));
     return json(c, await client.forwardRequestTypedData(b.voter as Address, client.deployment.encryptedElections, data, gas));
   });
   app.get("/accounts/:account/allowance", async (c) => {
@@ -346,7 +394,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.post("/tools/:name", async (c) => json(c, await runTool(client, c.req.param("name"), await c.req.json().catch(() => ({})))));
 
   app.post("/chat", async (c) => {
-    if (!hasKey(c.req.header("x-api-key")) && !allow(`chat:${clientOf(c)}`, config.CHAT_PER_MINUTE)) {
+    if (!hasKey(c.req.header("x-api-key")) && !limits.chat(clientOf(c), config.CHAT_PER_MINUTE)) {
       return c.json({ error: "too many chat requests; try again in a minute" }, 429);
     }
     if (!config.LLM_PROVIDER || !config.LLM_MODEL) return c.json({ error: "chat not configured: set LLM_PROVIDER and LLM_MODEL" }, 503);

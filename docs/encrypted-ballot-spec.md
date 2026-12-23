@@ -152,8 +152,13 @@ devnet: key generation, encrypted votes through the relayer, decryption, result,
   `w_v = floor(weight_v * P / eligibleWeight)` points and `P = 10^6`. The contract stores only each voter's latest ballot
   hash and points; a voter may re-vote and only the last ballot counts.
 - **Decryption:** every trustee holds a share `S_i` of the secret; the public key is `B = sum_i (A S_i + E_i)`. After
-  voting closes each trustee publishes `c1 S_i` plus uniform flooding noise; anyone combines them. Every trustee then
-  submits the totals; when all agree the result is final, any disagreement marks the election as disputed.
+  voting closes each trustee recomputes the encrypted sum from the log on its own node and commits to its hash
+  (`commitEncryptedSum`); only when every commitment agrees does any trustee publish `c1 S_i` plus Gaussian flooding
+  noise (section 13.5), and anyone combines them. Every trustee then submits the totals; when all agree the result is
+  final, any disagreement marks the election as disputed.
+- **Key confirmation:** before the first ballot every trustee confirms on chain that the key hash fixed at creation
+  is the hash of the joint key built from all trustees' public shares (`confirmPublicKey`), so the organiser alone
+  cannot substitute a key whose secret it knows.
 - **Checks without proofs:** totals cannot exceed the points cast, and decryption reports how much of the noise budget
   is used, which catches accidental or random tampering with a partial decryption (not a deliberate shift).
 - **All moduli are primes with `q = 1 (mod t)`**, so sums that wrap around `t` decode cleanly. The hybrid scheme needs
@@ -236,6 +241,9 @@ That is 13 to 26 times faster than plain TypeScript. Most of what remains is SHA
 | n-of-n trustees | One trustee missing blocks the result (the election then fails after the decryption deadline) | k-of-m threshold, for example Shamir shares with cleared denominators |
 | Small electorates | The tally noise grows with the voters' weights, so a committee of three leaves the flooding only about 8 bits above it (section 13.5) | a lower `precision` for small electorates, or threshold decryption without published partials |
 | Receipts | A voter who keeps the randomness can prove their vote | MACI-style key change; re-voting already exists |
+| Malformed ballots without a verifier | Fixed after review 4: any eligible voter could cast bytes that do not decode and so block the tally for everyone; the tally now skips and reports ballots that do not decode for the election's scheme and candidate count | none needed beyond on-chain proofs |
+| Decryption oracle | Fixed after review 4: a server could hand trustees one voter's ballot instead of the sum, and their partials would reveal that vote; trustees now compute the sum themselves and commit to its hash before decrypting | proofs of correct partial decryption bound to the agreed hash |
+| Organiser chooses the key | Fixed after review 4: trustees must confirm the key hash before voting starts | trustees publish their public shares on chain and the contract checks the hash of their combination |
 
 ## 13. Ballot validity proof (December 2026)
 
@@ -288,7 +296,7 @@ of Goldilocks (320 bits). FRI uses blowup 8, 56 queries and 20 bits of query gri
 and 103 bits proven (list decoding). With the quadratic extension and 40 queries of the first version it gave 107
 and 75: the "about 136 bits" stated earlier was wrong.
 
-Binding of `h` rests on SIS/ISIS with 64 rows (plus the two alpha equations) over 2^64 and witness entries up to 31.
+Binding of `h` rests on SIS/ISIS with 64 rows (plus the three alpha equations) over 2^64 and witness entries up to 31.
 With 32 rows the review's core-SVP estimate was about 2^92 classical and 2^83 quantum; 64 rows double the number of
 equations an attacker must satisfy. The exact figure still needs the lattice estimator (section 13.6).
 
@@ -324,9 +332,9 @@ keeps A in memory for an election (128 MiB) should verify in about 0.1 s; to be 
 - **Relayer:** the API also refuses to relay a ballot without a valid proof, before paying for it.
 - **Cost:** about 0.15 s of CPU per ballot on each validator with A in memory (0.5 s without; about 0.2 s with 64
   candidates). The precompile charges 9,000,000 gas plus 8 per input byte plus 60,000 per key chunk, about 60 million
-  gas per second of verification. A proven ballot transaction with 2 candidates needs about 25 million gas: about 14
-  million for the precompile, 5 million of calldata (EIP-7623's floor is lower here and does not apply) and the rest
-  for execution and logs. The example genesis uses a 100 million gas limit: about three ballots per 2-second block,
+  gas per second of verification. A proven ballot transaction with 2 candidates uses about 19 million gas (the relayer
+  asks for a limit of about 25 million): about 12 million for the precompile, 5 million of calldata (EIP-7623's floor
+  is lower here and does not apply) and the rest for execution and logs. The example genesis uses a 100 million gas limit: about three ballots per 2-second block,
   roughly 5,000 an hour. The relayer account must be exempt with a per-block quota above one ballot.
 - **One matrix A for all elections.** The chain's check accepts only keys built on a common reference string (A is
   derived from a fixed label and the parameters), so validators can keep A in memory. This is sound for LWE (many

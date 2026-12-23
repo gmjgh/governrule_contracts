@@ -25,6 +25,22 @@ export interface CountedBallot {
   weight: bigint;
 }
 
+/**
+ * Null when a ballot from the chain can be counted in an election of `schemeId` with `candidates` candidates,
+ * otherwise the reason it cannot. A tally must skip such ballots, not stop: anyone eligible can cast one, and one
+ * that could not be added would otherwise block the whole result.
+ */
+export function checkBallot(schemeId: string, ballot: Uint8Array, candidates: number): string | null {
+  let d: { schemeId: string; ciphertext: Uint8Array };
+  try {
+    d = decodeBallot(ballot);
+  } catch (e) {
+    return `not a ballot envelope: ${(e as Error).message}`;
+  }
+  if (d.schemeId !== schemeId) return `ballot uses ${d.schemeId}, the election uses ${schemeId}`;
+  return getScheme(schemeId).checkCiphertext(d.ciphertext, candidates);
+}
+
 /** Anyone can compute the encrypted sum from the ballots on chain. Every ballot must use the election's scheme. */
 export function encryptedSum(schemeId: string, ballots: readonly CountedBallot[]) {
   const scheme = getScheme(schemeId);

@@ -25,7 +25,7 @@ import {
   CryptoSchemeRegistryAbi,
   EncryptedElectionAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, checkBallot as pqCheckBallot } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -536,8 +536,14 @@ export class UniversitasClient {
     ]);
     const scheme = pqGetScheme(e.scheme.name);
     const onChain = verifier !== "0x0000000000000000000000000000000000000000";
-    let counted = ballots;
     const excluded: { voter: Address; reason: string }[] = [];
+    // A ballot that does not decode for this election (anyone eligible can cast one when no verifier checks it) is
+    // left out and reported, so that it cannot block the tally.
+    let counted = ballots.filter((b) => {
+      const why = pqCheckBallot(e.scheme.name, pqFromHex(b.ballot), e.candidates.length);
+      if (why !== null) excluded.push({ voter: b.voter, reason: why });
+      return why === null;
+    });
     let proofsChecked: boolean | null = null; // null: the scheme has no proofs
     if (onChain) {
       proofsChecked = true; // every ballot was verified by the contract before it was accepted
@@ -549,8 +555,9 @@ export class UniversitasClient {
         if (!key) throw new Error("the election's public key is not in the log");
         const { keccak256 } = await import("viem");
         const proofOf = new Map(proofLogs.map((l) => [`${(l.args.voter as string).toLowerCase()}:${l.args.ballotHash}`, l.args.proof as Hex]));
+        const wellFormed = counted;
         counted = [];
-        for (const b of ballots) {
+        for (const b of wellFormed) {
           const proof = proofOf.get(`${b.voter.toLowerCase()}:${keccak256(b.ballot)}`);
           const why = proof ? pqVerifyBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(proof), electionId, b.voter) : "no proof";
           if (why === null) counted.push(b);
@@ -564,6 +571,16 @@ export class UniversitasClient {
   }
 
   /** Calldata, in order, that stores the election's public key on chain for its verifier (organiser or trustee). */
+  /** The latest block number. */
+  blockNumber(): Promise<bigint> {
+    return this.publicClient.getBlockNumber({ cacheTime: 0 }); // viem otherwise reuses a block number for seconds
+  }
+
+  /** The contracts holding the election's public key on chain (empty when it is not stored). */
+  encryptedElectionKeyChunks(electionId: bigint): Promise<Address[]> {
+    return this.read<Address[]>(this.deployment.encryptedElections, EncryptedElectionAbi, "publicKeyChunksOf", [electionId]);
+  }
+
   storePublicKeyCalldatas(electionId: bigint, publicKey: Hex, chunkBytes = 24_000): Hex[] {
     const bytes = pqFromHex(publicKey);
     const out: Hex[] = [];
@@ -577,8 +594,16 @@ export class UniversitasClient {
 
   /** Recomputes the result from the public ballots and partial decryptions and compares it with what was recorded. */
   async verifyEncryptedResult(electionId: bigint) {
-    const [e, s, partialLogs] = await Promise.all([this.encryptedElection(electionId), this.encryptedElectionSum(electionId), this.encryptedLogs("PartialDecryptionPublished", electionId)]);
+    const [e, s, partialLogs, agreed] = await Promise.all([
+      this.encryptedElection(electionId),
+      this.encryptedElectionSum(electionId),
+      this.encryptedLogs("PartialDecryptionPublished", electionId),
+      this.read<Hex>(this.deployment.encryptedElections, EncryptedElectionAbi, "agreedSumHash", [electionId]),
+    ]);
     const partials = partialLogs.map((l) => pqFromHex(l.args.share as Hex));
+    const { keccak256 } = await import("viem");
+    // the trustees decrypted the sum they committed to; it must be the sum anyone recomputes from the log
+    const sumMatchesCommitment = agreed === keccak256(s.sum as Hex);
     if (partials.length !== e.trustees.length) return { complete: false, partials: partials.length, trustees: e.trustees.length };
     if (s.proofsChecked === false) throw new Error("load the proof module (initStark) to check the ballots' proofs before verifying the result");
     const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
@@ -589,10 +614,11 @@ export class UniversitasClient {
       blankPoints: r.blankWeight,
       noiseBits: r.noiseBits,
       budgetBits: r.budgetBits,
-      checksPassed: r.ok,
+      checksPassed: r.ok && sumMatchesCommitment,
       problems: r.problems,
       recordedTotals: recorded,
       matchesRecorded: recorded.length === 0 ? null : recorded.every((x, i) => x === r.totals[i]),
+      sumMatchesCommitment,
       excludedBallots: s.excluded,
     };
   }

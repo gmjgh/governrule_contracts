@@ -51,6 +51,7 @@ contract HierarchyVotingTest is UniversityFixture {
                 minimumProposerWeight: 1
             })
         );
+        rules.setActionContext(APPROVE_BUDGET, COUNCIL, true);
         rules.setActionTarget(APPROVE_BUDGET, address(budget), true);
         rules.setActionTargetSelector(APPROVE_BUDGET, address(budget), Budget.set.selector, true);
         rules.setVotingDelay(APPROVE_BUDGET, 1 hours);

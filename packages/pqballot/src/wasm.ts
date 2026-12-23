@@ -65,9 +65,29 @@ export class WasmMemory {
 }
 
 export class WasmLwe {
-  private readonly mem: WasmMemory;
-  constructor(private readonly x: Exports) {
+  private x!: Exports;
+  private mem!: WasmMemory;
+  constructor(private readonly module: WebAssembly.Module) {
+    this.reset();
+  }
+
+  /** A trap leaves the instance's memory and stack in an unknown state, so a fresh instance replaces it. */
+  private reset() {
+    const x = new WebAssembly.Instance(this.module, {}).exports as unknown as Exports;
+    this.x = x;
     this.mem = new WasmMemory(() => x.memory, x.alloc, x.dealloc, x.free_result);
+  }
+
+  private run(what: string, inputs: Uint8Array[], f: (ptrs: [number, number][]) => number): Uint8Array {
+    let out: Uint8Array;
+    try {
+      out = this.mem.call(inputs, f);
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) this.reset();
+      throw e;
+    }
+    if (out.length === 0) throw new Error(`${what}: input refused (malformed or the wrong size)`);
+    return out;
   }
 
   static supports(p: LweParams) {
@@ -78,34 +98,37 @@ export class WasmLwe {
     const [pp, pl] = this.mem.put(paramsBytes(p));
     try {
       return randomBytes(this.x.random_len(op, pp, slots));
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) this.reset();
+      throw e;
     } finally {
-      this.x.dealloc(pp, pl);
+      if (this.x) this.x.dealloc(pp, pl);
     }
   }
 
   keygen(p: LweParams, seed: Uint8Array, slots: number): Uint8Array {
     const rnd = this.randomLen(0, p, slots);
-    return this.mem.call([paramsBytes(p), seed, rnd], ([[pp], [sp], [rp, rl]]) => this.x.wasm_keygen(pp, sp, slots, rp, rl));
+    return this.run("keygen", [paramsBytes(p), seed, rnd], ([[pp], [sp], [rp, rl]]) => this.x.wasm_keygen(pp, sp, slots, rp, rl));
   }
 
   encrypt(p: LweParams, pk: Uint8Array, m: readonly bigint[]): Uint8Array {
     const mb = new Uint8Array(m.length * 4);
     m.forEach((x, i) => new DataView(mb.buffer).setUint32(i * 4, Number(x), true));
     const rnd = this.randomLen(1, p, m.length);
-    return this.mem.call([paramsBytes(p), pk, mb, rnd], ([[pp], [kp, kl], [mp], [rp, rl]]) => this.x.wasm_encrypt(pp, kp, kl, mp, m.length, rp, rl));
+    return this.run("encrypt", [paramsBytes(p), pk, mb, rnd], ([[pp], [kp, kl], [mp], [rp, rl]]) => this.x.wasm_encrypt(pp, kp, kl, mp, m.length, rp, rl));
   }
 
   tallyAdd(p: LweParams, acc: Uint8Array | null, ct: Uint8Array, weight: bigint): Uint8Array {
     // the Rust tally multiplies in u128: weight * (q - 1) must not overflow for q up to 2^107
     if (weight < 0n || weight > 1n << 20n) throw new Error("weight must be between 0 and 2^20 (one election's points)");
-    return this.mem.call([paramsBytes(p), acc ?? new Uint8Array(0), ct], ([[pp], [ap, al], [cp, cl]]) =>
+    return this.run("tally", [paramsBytes(p), acc ?? new Uint8Array(0), ct], ([[pp], [ap, al], [cp, cl]]) =>
       this.x.wasm_tally_add(pp, ap, acc ? al : 0, cp, cl, Number(weight)),
     );
   }
 
   partialDecrypt(p: LweParams, secret: Uint8Array, ct: Uint8Array, slots: number): Uint8Array {
     const rnd = this.randomLen(2, p, slots);
-    return this.mem.call([paramsBytes(p), secret, ct, rnd], ([[pp], [sp, sl], [cp, cl], [rp, rl]]) => this.x.wasm_partial_decrypt(pp, sp, sl, cp, cl, rp, rl));
+    return this.run("partial decryption", [paramsBytes(p), secret, ct, rnd], ([[pp], [sp, sl], [cp, cl], [rp, rl]]) => this.x.wasm_partial_decrypt(pp, sp, sl, cp, cl, rp, rl));
   }
 }
 
@@ -132,8 +155,7 @@ export async function loadWasmBytes(file: string, source?: BufferSource | Respon
  * file's bytes or a Response (for example fetch(url) with the URL of "@universitas/pqballot/wasm/pqballot.wasm").
  */
 export async function initWasm(source?: BufferSource | Response | Promise<Response>): Promise<WasmLwe> {
-  const { instance } = await WebAssembly.instantiate(await loadWasmBytes("pqballot.wasm", source), {});
-  active = new WasmLwe(instance.exports as unknown as Exports);
+  active = new WasmLwe(await WebAssembly.compile(await loadWasmBytes("pqballot.wasm", source)));
   return active;
 }
 

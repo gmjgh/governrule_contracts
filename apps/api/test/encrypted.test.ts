@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { EncryptedElectionAbi, University } from "@universitas/sdk";
+import { EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
 import { castBallot, castProvenBallot, getScheme, hex, fromHex, initStark } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
@@ -83,6 +83,8 @@ suite("post-quantum encrypted election on devnet", () => {
     const list = await get("/encrypted-elections");
     const id = Number(list.items[0].id);
     await send(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
+    // every trustee checks that the key is the one built from all trustees' shares; voting waits for all of them
+    for (const k of TRUSTEE_KEYS) await send(k, "confirmPublicKey", [BigInt(id), keccak256(publicKey)]);
     await rpcCall("evm_increaseTime", [120]);
     await rpcCall("evm_mine");
 
@@ -132,7 +134,12 @@ suite("post-quantum encrypted election on devnet", () => {
       expect(sumInfo.proofsChecked).toBe(true);
       expect(sumInfo.excluded.map((x: any) => x.voter.toLowerCase())).toEqual([privateKeyToAccount(VOTERS[3].key).address.toLowerCase()]);
     }
-    const sum = fromHex(sumInfo.sum);
+    // each trustee computes the sum itself from its own node (never trusting a server's copy) and commits to it;
+    // partial decryptions are accepted only once all commitments agree
+    const own = await new UniversitasClient({ rpcUrl: rpc!, deployment: deployment as unknown as Deployment }).encryptedElectionSum(BigInt(id));
+    expect(own.sum).toBe(sumInfo.sum);
+    const sum = fromHex(own.sum);
+    for (const k of TRUSTEE_KEYS) await send(k, "commitEncryptedSum", [BigInt(id), keccak256(sum)]);
     for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
       await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
     }

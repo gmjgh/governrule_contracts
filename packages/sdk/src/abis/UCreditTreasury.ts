@@ -383,6 +383,25 @@ export const UCreditTreasuryAbi = [
   },
   {
     "type": "function",
+    "name": "lastAccountClaimPeriodPlusOne",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "lastClaimPeriodPlusOne",
     "inputs": [
       {

@@ -90,6 +90,12 @@ to list them at `GET /anchors` and in the web app's Anchors tab.
 which resists quantum computers. Nobody can read a ballot; the trustees jointly decrypt only the weighted total, and
 anyone can recompute and check the result from the chain (`GET /encrypted-elections/:id/verify`).
 
+The trustees' part, in order: after the organiser creates the election, each trustee calls `confirmPublicKey` with the
+hash of the joint key it combined from all trustees' public shares (voting waits for all of them). After voting closes,
+each trustee computes the encrypted sum from the log on its own node (`UniversitasClient.encryptedElectionSum`, never a
+server's copy) and calls `commitEncryptedSum` with its hash. Partial decryptions are accepted only once every hash
+agrees; a disagreement marks the election as disputed. Then `publishPartialDecryption` and `submitResult`.
+
 The encryption is replaceable. `CryptoSchemeRegistry` lists the accepted schemes; governance adds new ones and marks old
 ones Deprecated or Broken, and each election pins its scheme. The default is a hybrid that splits every vote across two
 independent schemes, so both must be broken to read it. Details, parameters, measurements and the gaps that the proof

@@ -164,6 +164,9 @@ contract DeployUniversity is Script {
             })
         );
         rules.setVotingDelay(UniversityModel.APPROVE_REGULATION, 1 days);
+        // University-wide regulations are adopted by the academic council only (the statute's rule), never by a
+        // smaller unit whose own members would set the quorum.
+        rules.setActionContext(UniversityModel.APPROVE_REGULATION, UniversityModel.ACADEMIC_COUNCIL, true);
         // A passed regulation is written to the record log by the voting engine itself.
         records.grantRole(records.issuerRole(UniversityModel.RECORD_REGULATION), address(voting));
         rules.setActionTarget(UniversityModel.APPROVE_REGULATION, address(records), true);
@@ -230,6 +233,8 @@ contract DeployUniversity is Script {
                 minimumProposerWeight: 1
             })
         );
+        // Treasury grants are decided by the academic council for the whole university.
+        rules.setActionContext(grantAction, UniversityModel.ACADEMIC_COUNCIL, true);
         rules.setActionTarget(grantAction, address(treasury), true);
         rules.setActionTargetSelector(grantAction, address(treasury), UCreditTreasury.grant.selector, true);
 

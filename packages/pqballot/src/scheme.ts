@@ -25,6 +25,8 @@ export interface BallotScheme {
   keygenShare(setup: Uint8Array, slots: number): { secret: Uint8Array; public: Uint8Array };
   combinePublicShares(shares: readonly Uint8Array[]): Uint8Array;
   encrypt(publicKey: Uint8Array, plaintext: readonly bigint[]): Uint8Array;
+  /** Null when the ciphertext decodes for this scheme with `slots` candidates, otherwise the reason it does not. */
+  checkCiphertext(ciphertext: Uint8Array, slots: number): string | null;
   /** Sum of weight * ciphertext over all ballots. */
   tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]): Uint8Array;
   partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array): Uint8Array;
@@ -89,6 +91,14 @@ export class LweScheme implements BallotScheme {
     if (w) return w.encrypt(this.params, publicKey, plaintext);
     return lwe.encodeCiphertext(this.params, lwe.encrypt(this.params, lwe.decodePublicKey(this.params, publicKey), plaintext));
   }
+  checkCiphertext(ciphertext: Uint8Array, slots: number) {
+    try {
+      const ct = lwe.decodeCiphertext(this.params, ciphertext);
+      return ct.c2.length === slots ? null : `ballot has ${ct.c2.length} candidates, the election has ${slots}`;
+    } catch (e) {
+      return `malformed ciphertext: ${(e as Error).message}`;
+    }
+  }
   tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]) {
     const w = this.fast();
     if (w) {
@@ -152,6 +162,16 @@ export class HybridScheme implements BallotScheme {
     const share1 = plaintext.map(() => uniformBelow(t));
     const share2 = plaintext.map((m, i) => mod(m - share1[i], t));
     return pack([this.first.encrypt(pa, share1), this.second.encrypt(pb, share2)]);
+  }
+  checkCiphertext(ciphertext: Uint8Array, slots: number) {
+    let parts: Uint8Array[];
+    try {
+      parts = unpack(ciphertext);
+    } catch (e) {
+      return `malformed hybrid ciphertext: ${(e as Error).message}`;
+    }
+    if (parts.length !== 2) return "a hybrid ciphertext has two parts";
+    return this.first.checkCiphertext(parts[0], slots) ?? this.second.checkCiphertext(parts[1], slots);
   }
   tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]) {
     const split = ballots.map((b) => ({ parts: unpack(b.ciphertext), weight: b.weight }));

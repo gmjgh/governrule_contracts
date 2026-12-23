@@ -72,6 +72,11 @@ contract EncryptedElectionTest is UniversityFixture {
     }
 
     function _create(bytes32 id) internal returns (uint256 electionId) {
+        electionId = _createOnly(id);
+        _confirmKey(electionId, keccak256("joint public key"));
+    }
+
+    function _createOnly(bytes32 id) internal returns (uint256 electionId) {
         EncryptedElection.Config memory c = EncryptedElection.Config({
             electorate: IHierarchyTokenStructureSnapshots(address(org)),
             contextId: UNIVERSITY,
@@ -87,6 +92,20 @@ contract EncryptedElectionTest is UniversityFixture {
         electionId = elections.createElection(c, cands, trustees, "Rector election", "ipfs://joint-key");
     }
 
+    function _confirmKey(uint256 electionId, bytes32 keyHash) internal {
+        for (uint256 i = 0; i < trustees.length; ++i) {
+            vm.prank(trustees[i]);
+            elections.confirmPublicKey(electionId, keyHash);
+        }
+    }
+
+    function _commitSums(uint256 electionId) internal {
+        for (uint256 i = 0; i < trustees.length; ++i) {
+            vm.prank(trustees[i]);
+            elections.commitEncryptedSum(electionId, keccak256("the encrypted sum"));
+        }
+    }
+
     function _vote(uint256 electionId, address who, bytes memory ct) internal {
         vm.prank(who);
         elections.castBallot(electionId, _envelope(SCHEME, ct), "");
@@ -94,6 +113,7 @@ contract EncryptedElectionTest is UniversityFixture {
 
     function _closeAndPublishPartials(uint256 electionId) internal {
         vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        _commitSums(electionId);
         for (uint256 i = 0; i < trustees.length; ++i) {
             vm.prank(trustees[i]);
             elections.publishPartialDecryption(electionId, abi.encodePacked("partial", i));
@@ -163,6 +183,7 @@ contract EncryptedElectionTest is UniversityFixture {
         uint256 id = _create(schemeId);
         _vote(id, a1, "x");
         vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        _commitSums(id);
         vm.prank(t1);
         elections.publishPartialDecryption(id, "p1");
         vm.prank(t1);
@@ -221,7 +242,7 @@ contract EncryptedElectionTest is UniversityFixture {
 
         // new elections must use the new scheme
         vm.expectRevert(abi.encodeWithSelector(EncryptedElection.SchemeNotUsable.selector, schemeId));
-        _create(schemeId);
+        _createOnly(schemeId);
         uint256 next = _create(hybridId);
         vm.prank(a1);
         elections.castBallot(next, _envelope(HYBRID, "hybrid ct"), "");
@@ -270,6 +291,7 @@ contract EncryptedElectionTest is UniversityFixture {
         });
         vm.prank(admin);
         id = elections.createElection(c, cands, trustees, "Proven", "ipfs://k");
+        _confirmKey(id, c.publicKeyHash);
     }
 
     function _storeKey(uint256 id, bytes memory key) internal {
@@ -443,5 +465,55 @@ contract EncryptedElectionTest is UniversityFixture {
 
     function test_envelopeParserMatchesTheLibraryFormat() public view {
         assertEq(elections.ballotSchemeId(_envelope(SCHEME, "abc")), keccak256(bytes(SCHEME)));
+    }
+
+    // Review 4: the organiser alone cannot fix the key, and trustees decrypt only a sum they all agree on.
+    function test_votingWaitsForEveryTrusteeToConfirmTheKey() public {
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256("joint public key"),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1_000_000
+        });
+        vm.prank(admin);
+        uint256 id = elections.createElection(c, cands, trustees, "x", "");
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.WrongPublicKey.selector);
+        elections.confirmPublicKey(id, keccak256("a key the organiser knows the secret of"));
+        vm.prank(t1);
+        elections.confirmPublicKey(id, c.publicKeyHash);
+        vm.prank(t2);
+        elections.confirmPublicKey(id, c.publicKeyHash);
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.KeyNotConfirmed.selector);
+        elections.castBallot(id, _envelope(SCHEME, "x"), "");
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.NotTrustee.selector);
+        elections.confirmPublicKey(id, c.publicKeyHash);
+        vm.prank(t3);
+        elections.confirmPublicKey(id, c.publicKeyHash);
+        _vote(id, a1, "x");
+    }
+
+    function test_noPartialBeforeTheSumIsAgreedAndDisagreementDisputes() public {
+        uint256 id = _create(schemeId);
+        _vote(id, a1, "x");
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        vm.prank(t1);
+        elections.commitEncryptedSum(id, keccak256("sum"));
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.SumNotAgreed.selector);
+        elections.publishPartialDecryption(id, "p1");
+        vm.prank(t2);
+        elections.commitEncryptedSum(id, keccak256("one voter's ballot"));
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Disputed));
+        vm.prank(t3);
+        vm.expectRevert(EncryptedElection.NotActive.selector);
+        elections.publishPartialDecryption(id, "p3");
     }
 }

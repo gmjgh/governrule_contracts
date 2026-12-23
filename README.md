@@ -92,6 +92,10 @@ uCredit is the chain's native coin (like ETH), defined in the Universitas genesi
 
 - `HierarchyVoting` snapshots army voting eligibility at the previous block, then revalidates proposal calldata before execution.
 - For generic `TokenStructureVotingRules`, enable both `restrictTargets` and `restrictSelectors` for privileged actions.
+- List the units in which each action may be proposed with `setActionContext(actionId, unitId, true)`. An action with
+  no unit listed can be proposed nowhere (unless `setActionAnyContext` is set for it), because quorum and weights
+  are those of the unit the proposer chooses: otherwise the only member of a small unit could pass an action meant
+  for the whole organisation.
 - Only allow `HierarchyVoting` as a governance executor after the relevant rule contracts are deployed and configured.
 - Army votes can add only single-scope army master tokens and can remove only non-global master tokens scoped solely to the army structure.
 

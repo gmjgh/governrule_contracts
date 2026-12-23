@@ -35,6 +35,11 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
     mapping(uint256 period => uint256) public claimedInPeriod;
     uint256 public totalGranted;
     uint256 public totalClaimed;
+    // appended after the original variables, so the storage layout of an upgraded proxy is unchanged
+    /// The same, per account: commitments are salted per provider, so one wallet verified by both university SSO
+    /// and Diia would otherwise claim twice. A person who binds different wallets to different providers is still
+    /// counted once per wallet; linking them would need a cross-provider identifier, which the registry avoids.
+    mapping(address account => uint256) public lastAccountClaimPeriodPlusOne;
 
     event Funded(address indexed from, uint256 amount);
     event Granted(address indexed to, uint256 amount, bytes32 reasonHash);
@@ -119,10 +124,12 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
 
         uint256 period = currentPeriod();
         if (lastClaimPeriodPlusOne[commitment] == period + 1) revert AlreadyClaimed(period);
+        if (lastAccountClaimPeriodPlusOne[account] == period + 1) revert AlreadyClaimed(period);
         if (claimedInPeriod[period] + c.amountPerPeriod > c.budgetPerPeriod) revert BudgetExhausted(period);
         if (address(this).balance < c.amountPerPeriod) revert InsufficientFunds();
 
         lastClaimPeriodPlusOne[commitment] = period + 1;
+        lastAccountClaimPeriodPlusOne[account] = period + 1;
         claimedInPeriod[period] += c.amountPerPeriod;
         totalClaimed += c.amountPerPeriod;
         amount = c.amountPerPeriod;
@@ -137,7 +144,7 @@ contract UCreditTreasury is GovernedUpgradeable, ERC2771ContextUpgradeable, Hist
         if (!identity.isVerified(account, providerId)) return false;
         bytes32 commitment = identity.bindingOf(account, providerId).identityCommitment;
         uint256 period = currentPeriod();
-        return lastClaimPeriodPlusOne[commitment] != period + 1
+        return lastClaimPeriodPlusOne[commitment] != period + 1 && lastAccountClaimPeriodPlusOne[account] != period + 1
             && claimedInPeriod[period] + c.amountPerPeriod <= c.budgetPerPeriod
             && address(this).balance >= c.amountPerPeriod;
     }
