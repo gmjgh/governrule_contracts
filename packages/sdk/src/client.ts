@@ -434,11 +434,13 @@ export class UniversitasClient {
 
   async encryptedElection(electionId: bigint) {
     const ee = this.deployment.encryptedElections;
-    const [e, candidates, trustees, voterCount] = await Promise.all([
+    const [e, candidates, trustees, voterCount, threshold, setCount] = await Promise.all([
       this.read<Record<string, any>>(ee, EncryptedElectionAbi, "getElection", [electionId]),
       this.read<Address[]>(ee, EncryptedElectionAbi, "candidatesOf", [electionId]),
       this.read<Address[]>(ee, EncryptedElectionAbi, "trusteesOf", [electionId]),
       this.read<bigint>(ee, EncryptedElectionAbi, "voterCount", [electionId]),
+      this.read<bigint>(ee, EncryptedElectionAbi, "thresholdOf", [electionId]),
+      this.read<bigint>(ee, EncryptedElectionAbi, "setCountOf", [electionId]),
     ]);
     const scheme = await this.read<{ name: string; status: number }>(this.deployment.cryptoSchemes, CryptoSchemeRegistryAbi, "scheme", [e.config.schemeId]);
     const totals = await this.read<bigint[]>(ee, EncryptedElectionAbi, "totalsOf", [electionId]);
@@ -472,6 +474,9 @@ export class UniversitasClient {
       castWeight: e.castWeight as bigint,
       castPoints: e.castPoints as bigint,
       voterCount,
+      /** k of the m trustees decrypt; one partial decryption per set of m - k + 1 trustees. */
+      threshold: Number(threshold),
+      trusteeSets: Number(setCount),
       candidates,
       trustees,
       partialsPublished: Number(e.partialsPublished),
@@ -487,7 +492,7 @@ export class UniversitasClient {
     return { total: count, items: await Promise.all(ids.map((i) => this.encryptedElection(i))) };
   }
 
-  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "BallotProof", electionId: bigint) {
+  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "SetPartialDecryptionPublished" | "BallotProof", electionId: bigint) {
     return (await this.publicClient.getContractEvents({
       address: this.deployment.encryptedElections,
       abi: EncryptedElectionAbi,
@@ -595,17 +600,21 @@ export class UniversitasClient {
 
   /** Recomputes the result from the public ballots and partial decryptions and compares it with what was recorded. */
   async verifyEncryptedResult(electionId: bigint) {
-    const [e, s, partialLogs, agreed] = await Promise.all([
+    const [e, s, partialLogs, setPartialLogs, agreed] = await Promise.all([
       this.encryptedElection(electionId),
       this.encryptedElectionSum(electionId),
       this.encryptedLogs("PartialDecryptionPublished", electionId),
+      this.encryptedLogs("SetPartialDecryptionPublished", electionId),
       this.read<Hex>(this.deployment.encryptedElections, EncryptedElectionAbi, "agreedSumHash", [electionId]),
     ]);
-    const partials = partialLogs.map((l) => pqFromHex(l.args.share as Hex));
+    // all trustees (one partial each), or k of m (one partial per set of m - k + 1 trustees)
+    const partials = [...partialLogs, ...setPartialLogs].map((l) => pqFromHex(l.args.share as Hex));
     const { keccak256 } = await import("viem");
     // the trustees decrypted the sum they committed to; it must be the sum anyone recomputes from the log
     const sumMatchesCommitment = agreed === keccak256(s.sum as Hex);
-    if (partials.length !== e.trustees.length) return { complete: false, partials: partials.length, trustees: e.trustees.length };
+    if (partials.length !== e.trusteeSets) {
+      return { complete: false, partials: partials.length, needed: e.trusteeSets, threshold: e.threshold, trustees: e.trustees.length };
+    }
     if (s.proofsChecked === false) throw new Error("load the proof module (initStark) to check the ballots' proofs before verifying the result");
     const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
     const recorded = e.totals.map((x) => BigInt(x));

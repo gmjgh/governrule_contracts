@@ -232,7 +232,7 @@ export function EncryptedElections({ lang, wallet }: { lang: Lang; wallet: Walle
               {e.phase === "Voting" && <button onClick={() => vote(e, i)}>{t(lang, "voteCandidate")}</button>}
             </div>
           ))}
-          {e.partialsPublished === e.trustees.length && (
+          {e.partialsPublished === (e.trusteeSets ?? e.trustees.length) && (
             <div className="row">
               <button onClick={() => check(e.id)}>{t(lang, "verifyResult")}</button>
               {checks[e.id] && <span>{checks[e.id].checksPassed && checks[e.id].matchesRecorded !== false ? t(lang, "resultMatches") : t(lang, "resultDiffers")}</span>}

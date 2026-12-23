@@ -54,6 +54,9 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         uint64 decryptionDuration;
         uint16 turnoutBps;
         uint32 precision;
+        /// k of the m trustees decrypt (0 means all of them). The trustees share their keys by replicated additive
+        /// sharing (see @universitas/pqballot threshold.ts): one partial decryption per set of m - k + 1 trustees.
+        uint8 threshold;
     }
 
     struct Election {
@@ -101,6 +104,11 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => mapping(address trustee => bytes32)) public sumHashOf;
     mapping(uint256 electionId => bytes32) public agreedSumHash;
     mapping(uint256 electionId => uint256) public sumCommitments;
+    /// k for each election (m when its config said 0), and the number of trustee sets C(m, k - 1).
+    mapping(uint256 electionId => uint256) public thresholdOf;
+    mapping(uint256 electionId => uint256) public setCountOf;
+    mapping(uint256 electionId => mapping(address trustee => uint256)) public trusteeIndexPlusOne;
+    mapping(uint256 electionId => mapping(uint256 setMask => bytes32)) public setPartialHashOf;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -109,6 +117,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     uint32 public constant MAX_PRECISION = (1 << 20) - 1;
     /// A public key of up to 64 candidates at n = 4096 is about 2 MiB, 86 chunks of BlobStore.MAX_CHUNK.
     uint256 public constant MAX_KEY_CHUNKS = 96;
+    /// Trustee sets are bit masks over the trustee list.
+    uint256 public constant MAX_TRUSTEES = 16;
+    /// Each set adds a partial decryption and its flooding noise: C(m, k - 1) sets at most.
+    uint256 public constant MAX_SETS = 64;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -142,6 +154,9 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     event BallotProof(uint256 indexed electionId, address indexed voter, bytes32 ballotHash, bytes proof);
     event PublicKeyConfirmed(uint256 indexed electionId, address indexed trustee);
     event EncryptedSumCommitted(uint256 indexed electionId, address indexed trustee, bytes32 sumHash);
+    event SetPartialDecryptionPublished(
+        uint256 indexed electionId, address indexed trustee, uint256 indexed setMask, bytes32 partialHash, bytes share
+    );
 
     error InvalidConfig();
     error SchemeNotUsable(bytes32 schemeId);
@@ -163,6 +178,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error WrongPublicKey();
     error KeyNotConfirmed();
     error SumNotAgreed();
+    error NotInSet();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {}
@@ -188,6 +204,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     ) external onlyRole(ORGANISER_ROLE) returns (uint256 electionId) {
         if (
             address(config.electorate) == address(0) || candidates.length < 2 || trustees.length == 0
+                || trustees.length > MAX_TRUSTEES || config.threshold > trustees.length
                 || !DistinctAddresses.check(candidates)
                 || config.votingDuration == 0 || config.decryptionDuration == 0 || config.turnoutBps > BPS
                 || config.precision == 0 || config.precision > MAX_PRECISION || config.publicKeyHash == bytes32(0)
@@ -211,8 +228,14 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         for (uint256 i = 0; i < trustees.length; ++i) {
             if (trustees[i] == address(0) || isTrustee[electionId][trustees[i]]) revert InvalidConfig();
             isTrustee[electionId][trustees[i]] = true;
+            trusteeIndexPlusOne[electionId][trustees[i]] = i + 1;
         }
         _trustees[electionId] = trustees;
+        uint256 k = config.threshold == 0 ? trustees.length : config.threshold;
+        uint256 sets = _binomial(trustees.length, k - 1);
+        if (sets > MAX_SETS) revert InvalidConfig();
+        thresholdOf[electionId] = k;
+        setCountOf[electionId] = sets;
         verifierOf[electionId] = schemes.scheme(config.schemeId).verifier;
         emit ElectionCreated(
             electionId,
@@ -397,23 +420,52 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         _requireDecryptionPhase(e);
         address trustee = _msgSender();
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
-        if (sumCommitments[electionId] != _trustees[electionId].length) revert SumNotAgreed();
+        if (sumCommitments[electionId] < thresholdOf[electionId]) revert SumNotAgreed();
         if (partialHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+        if (thresholdOf[electionId] != _trustees[electionId].length) revert WrongPhase(); // use the set version
         bytes32 h = keccak256(share);
         partialHashOf[electionId][trustee] = h;
         e.partialsPublished += 1;
         emit PartialDecryptionPublished(electionId, trustee, h, share);
     }
 
+    /// @notice A trustee's partial decryption of the agreed sum for one set of m - k + 1 trustees it belongs to
+    /// (bit i of `setMask` = trustee i). Each set is published once, by any of its members.
+    function publishSetPartialDecryption(uint256 electionId, uint256 setMask, bytes calldata share) external {
+        Election storage e = _elections[electionId];
+        _requireDecryptionPhase(e);
+        address trustee = _msgSender();
+        uint256 index = trusteeIndexPlusOne[electionId][trustee];
+        if (index == 0) revert NotTrustee();
+        if (sumCommitments[electionId] < thresholdOf[electionId]) revert SumNotAgreed();
+        uint256 m = _trustees[electionId].length;
+        if (setMask >> m != 0 || _popcount(setMask) != m - thresholdOf[electionId] + 1) revert NotInSet();
+        if (setMask & (1 << (index - 1)) == 0) revert NotInSet();
+        if (setPartialHashOf[electionId][setMask] != bytes32(0)) revert AlreadyPublished();
+        bytes32 h = keccak256(share);
+        setPartialHashOf[electionId][setMask] = h;
+        e.partialsPublished += 1;
+        emit SetPartialDecryptionPublished(electionId, trustee, setMask, h, share);
+    }
+
+    function _popcount(uint256 x) internal pure returns (uint256 c) {
+        for (; x != 0; x &= x - 1) ++c;
+    }
+
+    function _binomial(uint256 n, uint256 k) internal pure returns (uint256 c) {
+        c = 1;
+        for (uint256 i = 0; i < k; ++i) c = (c * (n - i)) / (i + 1);
+    }
+
     /// @notice Each trustee recomputes the totals from the public ballots and partial decryptions and submits them.
-    /// When every trustee agrees, the result is final; any disagreement marks the election as disputed.
+    /// When k trustees agree, the result is final; any disagreement marks the election as disputed.
     function submitResult(uint256 electionId, uint256[] calldata totals) external {
         Election storage e = _elections[electionId];
         _requireDecryptionPhase(e);
         address trustee = _msgSender();
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
         if (submittedResultOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
-        if (e.partialsPublished != _trustees[electionId].length) revert WrongPhase();
+        if (e.partialsPublished != setCountOf[electionId]) revert WrongPhase(); // one partial per set (per trustee for k = m)
         if (totals.length != _candidates[electionId].length) revert InvalidTotals();
         uint256 sum;
         for (uint256 i = 0; i < totals.length; ++i) {
@@ -432,7 +484,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
             return;
         }
         e.resultsSubmitted += 1;
-        if (e.resultsSubmitted == _trustees[electionId].length) _decide(electionId, e, totals);
+        if (e.resultsSubmitted == thresholdOf[electionId]) _decide(electionId, e, totals);
     }
 
     /// @notice Anyone may close an election whose trustees did not finish decrypting in time.

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { castBallot, castProvenBallot, getScheme, hex, fromHex, initStark } from "@universitas/pqballot";
+import { assignSets, castBallot, castProvenBallot, combineThresholdBundles, dealThresholdShare, getScheme, hex, fromHex, initStark, thresholdPartialDecrypt } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -52,7 +52,8 @@ suite("post-quantum encrypted election on devnet", () => {
     await rpcCall("evm_revert", [snapshot]);
   });
 
-  const runElection = async (SCHEME: string, proven: boolean) => {
+  // k: k of the trustees decrypt (0: all); `absent` trustees take no part after the key is set up
+  const runElection = async (SCHEME: string, proven: boolean, k = 0, absent: number[] = []) => {
     const scheme = getScheme(SCHEME);
     const schemes = await get("/crypto-schemes");
     expect(schemes.map((s: any) => s.name)).toContain(SCHEME);
@@ -61,6 +62,15 @@ suite("post-quantum encrypted election on devnet", () => {
     const setup = scheme.newSetup();
     const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 2));
     const publicKey = scheme.combinePublicShares(shares.map((s) => s.public));
+    // k of m: every trustee deals its share to the others (over a private channel in real use) and keeps the sum
+    const m = TRUSTEE_KEYS.length;
+    const thresholdShares = k
+      ? (() => {
+          const dealt = shares.map((s) => dealThresholdShare(SCHEME, s.secret, m, k));
+          return TRUSTEE_KEYS.map((_, j) => combineThresholdBundles(SCHEME, j, dealt.map((d) => d[j])));
+        })()
+      : [];
+    const present = TRUSTEE_KEYS.map((_, i) => i).filter((i) => !absent.includes(i));
 
     // 2. the organiser creates the election and publishes the key
     const block = await pub.getBlock();
@@ -76,6 +86,7 @@ suite("post-quantum encrypted election on devnet", () => {
       decryptionDuration: 86_400n,
       turnoutBps: 5000,
       precision: 1_000_000,
+      threshold: k,
     };
     const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
     const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
@@ -139,9 +150,15 @@ suite("post-quantum encrypted election on devnet", () => {
     const own = await new UniversitasClient({ rpcUrl: rpc!, deployment: deployment as unknown as Deployment }).encryptedElectionSum(BigInt(id));
     expect(own.sum).toBe(sumInfo.sum);
     const sum = fromHex(own.sum);
-    for (const k of TRUSTEE_KEYS) await send(k, "commitEncryptedSum", [BigInt(id), keccak256(sum)]);
-    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
-      await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
+    for (const i of present) await send(TRUSTEE_KEYS[i], "commitEncryptedSum", [BigInt(id), keccak256(sum)]);
+    if (k) {
+      for (const [mask, who] of assignSets(m, k, present)) {
+        await send(TRUSTEE_KEYS[who], "publishSetPartialDecryption", [BigInt(id), BigInt(mask), hex(thresholdPartialDecrypt(SCHEME, thresholdShares[who], mask, sum))]);
+      }
+    } else {
+      for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+        await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
+      }
     }
     const check = await get(`/encrypted-elections/${id}/verify`);
     expect(check.checksPassed).toBe(true);
@@ -149,7 +166,7 @@ suite("post-quantum encrypted election on devnet", () => {
     expect(check.totals).toEqual(proven ? ["250000", "350000"] : ["325000", "350000"]);
 
     // 5. every trustee submits the totals it computed; the result is final when all agree
-    for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [BigInt(id), check.totals.map(BigInt)]);
+    for (const i of present) await send(TRUSTEE_KEYS[i], "submitResult", [BigInt(id), check.totals.map(BigInt)]);
     const after = await get(`/encrypted-elections/${id}`);
     expect(after.status).toBe("Decided");
     expect(after.winner.toLowerCase()).toBe(candidates[1]);
@@ -157,6 +174,8 @@ suite("post-quantum encrypted election on devnet", () => {
   };
 
   it("runs the whole election with hybrid encryption and anyone can verify the result", () => runElection(SCHEME, false));
+
+  it("runs it with 2 of 3 trustees: the result is decided with the third trustee absent", () => runElection(SCHEME, false, 2, [2]));
 
   it("runs it with proven ballots: every ballot carries a zero-knowledge validity proof", async () => {
     await initStark();

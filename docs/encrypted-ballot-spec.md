@@ -238,7 +238,7 @@ That is 13 to 26 times faster than plain TypeScript. Most of what remains is SHA
 | No ballot validity proof for schemes outside Goldilocks (the default hybrid) | A voter could encrypt a non-one-hot vector: shift votes (+k for one candidate, -k for another), which passes the "totals <= points cast" check, or, as the last voter, cancel everyone else's ballots so that the decrypted total reveals one target voter's choice | use `n4096-goldilocks`, whose ballots carry proofs (section 13); proofs for the hybrid are open |
 | Weight is public | The voter's address and weight, hence their group, are visible (not their choice) | the Merkle-leaf registration and private weight of sections 5 and 6 |
 | No proof of correct partial decryption | A trustee could shift the result by a whole number of votes | a proof that `d_i = c1 S_i + flood` for the committed `S_i` |
-| n-of-n trustees | One trustee missing blocks the result (the election then fails after the decryption deadline) | k-of-m threshold, for example Shamir shares with cleared denominators |
+| n-of-n trustees | Fixed in December 2026 by k-of-m trustees (section 14); an election can still choose all of them | none |
 | Small electorates | The tally noise grows with the voters' weights, so a committee of three leaves the flooding only about 8 bits above it (section 13.5) | a lower `precision` for small electorates, or threshold decryption without published partials |
 | Receipts | A voter who keeps the randomness can prove their vote | MACI-style key change; re-voting already exists |
 | Malformed ballots without a verifier | Fixed after review 4: any eligible voter could cast bytes that do not decode and so block the tally for everyone; the tally now skips and reports ballots that do not decode for the election's scheme and candidate count | none needed beyond on-chain proofs |
@@ -434,3 +434,63 @@ for benchmarks.
 - The proof binds the election id but not the contract or chain id; two EncryptedElection deployments with the same
   election ids would accept each other's proofs.
 - Multi-party decryption without published partials (section 13.5).
+
+## 14. k-of-m trustees (December 2026)
+
+Code: `packages/pqballot/src/threshold.ts`; contract `EncryptedElection` (`Config.threshold`,
+`publishSetPartialDecryption`); test `apps/api/test/encrypted.test.ts` runs a 2-of-3 election to the end with one
+trustee absent.
+
+### 14.1 Why not Shamir
+
+Shamir sharing of the secret over Z_q reconstructs `c1 S = sum_j lambda_j (c1 s_j)` with Lagrange coefficients
+`lambda_j` that are arbitrary elements of Z_q. The flooding noise in each partial is multiplied by `lambda_j` too, so
+the sum is noise of size q, and decryption fails. The usual fix multiplies everything by `Delta = m!` to make the
+coefficients integers; that still multiplies the noise by up to about `(m!)^2`, which the Goldilocks parameters
+(about 43 bits of decryption margin, 40 of them flooding) cannot absorb.
+
+### 14.2 Replicated additive sharing
+
+For each set T of `m - k + 1` trustees (there are `C(m, k - 1)` of them), every trustee i splits its key share
+`S_i` into additive pieces `S_i = sum_T S_i^T` over Z_q, all but one uniformly random, and sends `S_i^T` to every
+member of T. Trustee j keeps, for each set it is in, `R_T = sum_i S_i^T`; then `S = sum_T R_T`.
+
+- **Any k trustees decrypt:** every set has `m - k + 1` members, so it cannot avoid all of k trustees. For each
+  set, one present member (the lowest-numbered) publishes `d_T = c1 R_T + f_T`; adding the `d_T` gives `c1 S` plus
+  `C(m, k - 1)` flooding terms, and decryption is the same as before.
+- **Fewer than k learn nothing:** k - 1 trustees miss exactly one set (the other `m - k + 1`), and that set's
+  pieces are uniformly random given everything else they hold, so `S` stays hidden.
+- **Each piece is used once:** the contract accepts one partial per set (`setPartialHashOf`), so the single-use
+  premise of the flooding argument (section 13.5) holds per set; a second partial with fresh noise could be
+  averaged with the first.
+- **Transport:** random pieces travel as 32-byte seeds (expanded with SHAKE128), and only one piece per dealer in
+  full. The pieces must reach their holders over an authenticated, encrypted channel; that channel is not built.
+
+### 14.3 Contract rules
+
+- `threshold` k (0 means all m), `m <= 16`, `C(m, k - 1) <= 64`.
+- Every one of the m trustees confirms the key before voting, as before (absence matters only at decryption).
+- After voting, k agreeing sum commitments are needed before any partial; one disagreeing commitment disputes.
+- `publishSetPartialDecryption(electionId, setMask, share)`: the caller must be in the set, the set must have
+  `m - k + 1` members, and each set is published once. The result needs one partial per set and k agreeing totals.
+
+### 14.4 Measured (TypeScript, one core, n = 4096 over Goldilocks, 2 candidates, one ballot)
+
+| k of m | Sets | Noise bits (budget 43) | Data each dealer sends | Summing per trustee | All partials |
+| --- | --- | --- | --- | --- | --- |
+| 2 of 3 | 3 | 37 | 128 KiB | 29 ms | 4.4 s |
+| 3 of 5 | 10 | 40 | 194 KiB | 153 ms | 4.1 s |
+| 4 of 7 | 35 | 40 | 266 KiB | 652 ms | 4.0 s |
+| 5 of 7 | 35 | 39 | 200 KiB | 454 ms | 4.8 s |
+
+Each extra set adds one flooding term, so the noise grows as the square root of the number of sets. With a full
+tally the ballots' own noise adds to it; 64 sets is the cap the contract enforces.
+
+### 14.5 Still open
+
+- **No verifiable sharing:** a dealer who sends inconsistent pieces makes decryption fail (the noise check or the
+  totals check catches it, and the election is disputed or times out), but cannot be identified. Commitments to
+  the pieces with proofs of consistency would fix that.
+- **Re-sharing:** replacing a trustee means dealing again before the election starts.
+- **Partials are not proven correct,** as in section 12.5.
+

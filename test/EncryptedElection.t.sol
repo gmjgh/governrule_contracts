@@ -86,7 +86,8 @@ contract EncryptedElectionTest is UniversityFixture {
             votingDuration: 1 days,
             decryptionDuration: 2 days,
             turnoutBps: 5000,
-            precision: 1_000_000
+            precision: 1_000_000,
+            threshold: 0
         });
         vm.prank(admin);
         electionId = elections.createElection(c, cands, trustees, "Rector election", "ipfs://joint-key");
@@ -287,7 +288,8 @@ contract EncryptedElectionTest is UniversityFixture {
             votingDuration: 1 days,
             decryptionDuration: 2 days,
             turnoutBps: 5000,
-            precision: 1_000_000
+            precision: 1_000_000,
+            threshold: 0
         });
         vm.prank(admin);
         id = elections.createElection(c, cands, trustees, "Proven", "ipfs://k");
@@ -415,7 +417,8 @@ contract EncryptedElectionTest is UniversityFixture {
             votingDuration: 1 days,
             decryptionDuration: 2 days,
             turnoutBps: 5000,
-            precision: 1 << 20
+            precision: 1 << 20,
+            threshold: 0
         });
         vm.prank(admin);
         vm.expectRevert(EncryptedElection.InvalidConfig.selector);
@@ -478,7 +481,8 @@ contract EncryptedElectionTest is UniversityFixture {
             votingDuration: 1 days,
             decryptionDuration: 2 days,
             turnoutBps: 5000,
-            precision: 1_000_000
+            precision: 1_000_000,
+            threshold: 0
         });
         vm.prank(admin);
         uint256 id = elections.createElection(c, cands, trustees, "x", "");
@@ -515,5 +519,72 @@ contract EncryptedElectionTest is UniversityFixture {
         vm.prank(t3);
         vm.expectRevert(EncryptedElection.NotActive.selector);
         elections.publishPartialDecryption(id, "p3");
+    }
+
+    // k of m trustees: 2 of 3 decrypt with the third absent, one partial per set of two trustees.
+    function test_twoOfThreeTrusteesDecryptWithoutTheThird() public {
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256("joint public key"),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 0,
+            precision: 1_000_000,
+            threshold: 2
+        });
+        vm.prank(admin);
+        uint256 id = elections.createElection(c, cands, trustees, "2 of 3", "");
+        assertEq(elections.thresholdOf(id), 2);
+        assertEq(elections.setCountOf(id), 3);
+        _confirmKey(id, c.publicKeyHash);
+        _vote(id, a1, "x");
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        vm.prank(t1);
+        elections.commitEncryptedSum(id, keccak256("sum"));
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.SumNotAgreed.selector); // one commitment is not k
+        elections.publishSetPartialDecryption(id, 3, "p");
+        vm.prank(t2);
+        elections.commitEncryptedSum(id, keccak256("sum"));
+        // t3 is absent; t1 covers sets {1,2} and {1,3}, t2 covers {2,3}
+        vm.startPrank(t1);
+        vm.expectRevert(EncryptedElection.NotInSet.selector);
+        elections.publishSetPartialDecryption(id, 6, "p"); // t1 is not in {2,3}
+        vm.expectRevert(EncryptedElection.NotInSet.selector);
+        elections.publishSetPartialDecryption(id, 7, "p"); // not a set of two
+        elections.publishSetPartialDecryption(id, 3, "p12");
+        elections.publishSetPartialDecryption(id, 5, "p13");
+        vm.stopPrank();
+        vm.prank(t2);
+        vm.expectRevert(EncryptedElection.AlreadyPublished.selector);
+        elections.publishSetPartialDecryption(id, 3, "again");
+        vm.prank(t2);
+        elections.publishSetPartialDecryption(id, 6, "p23");
+        vm.prank(t1);
+        elections.submitResult(id, _totals(250_000, 0, 0));
+        vm.prank(t2);
+        elections.submitResult(id, _totals(250_000, 0, 0));
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Decided));
+    }
+
+    function test_thresholdAboveTrusteeCountRefused() public {
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256("k"),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 0,
+            precision: 1_000_000,
+            threshold: 4
+        });
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.createElection(c, cands, trustees, "x", "");
     }
 }
