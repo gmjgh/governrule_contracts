@@ -32,6 +32,18 @@ contract MockBallotPrecompile {
     }
 }
 
+/// Accepts a partial decryption proof equal to keccak256 of everything before it in the input.
+contract MockPartialPrecompile {
+    fallback(bytes calldata input) external returns (bytes memory) {
+        uint256 off = 80; // params, election, trustee, set mask
+        for (uint256 i = 0; i < 3; ++i) {
+            off += 4 + uint32(bytes4(input[off:off + 4]));
+        }
+        bool ok = keccak256(input[off:]) == keccak256(abi.encodePacked(keccak256(input[0:off])));
+        return abi.encode(ok ? uint256(1) : uint256(0));
+    }
+}
+
 contract EncryptedElectionTest is UniversityFixture {
     string internal constant SCHEME = "lwe-regev-v1:n4096-q100";
     string internal constant HYBRID = "hybrid(lwe-regev-v1:n4096-q100+lwe-regev-v1:n4096-goldilocks)";
@@ -293,7 +305,114 @@ contract EncryptedElectionTest is UniversityFixture {
         });
         vm.prank(admin);
         id = elections.createElection(c, cands, trustees, "Proven", "ipfs://k");
+        assertTrue(elections.partialProofsRequired(id));
+        // the verifier checks partials too, so the key shares must be registered before anyone confirms
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.KeySharesMissing.selector);
+        elections.confirmPublicKey(id, c.publicKeyHash);
+        uint256[] memory ids = new uint256[](3);
+        bytes32[] memory hashes = new bytes32[](3);
+        for (uint256 i = 0; i < 3; ++i) {
+            ids[i] = i;
+            hashes[i] = keccak256(abi.encodePacked("key share ", i));
+        }
+        vm.prank(admin);
+        elections.registerKeyShares(id, ids, hashes);
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.AlreadyPublished.selector);
+        elections.registerKeyShares(id, ids, hashes);
         _confirmKey(id, c.publicKeyHash);
+    }
+
+    function _partialProof(uint256 id, address trustee, uint32 mask, bytes memory key, bytes memory sum, bytes memory d)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        bytes memory input = abi.encodePacked(
+            PARAMS, uint64(id), trustee, mask, uint32(key.length), key, uint32(sum.length), sum, uint32(d.length), d
+        );
+        return abi.encodePacked(keccak256(input));
+    }
+
+    function test_onlyProvenPartialsCountWhenTheVerifierChecksThem() public {
+        vm.etch(address(0xBA12), address(new MockPartialPrecompile()).code);
+        (uint256 id, bytes memory key) = _provenElection();
+        _storeKey(id, key);
+        bytes memory ct = "ciphertext";
+        vm.prank(a1);
+        elections.castBallot(id, _envelope(SCHEME, ct), _proofFor(key, ct, a1, id));
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        bytes memory sum = "the encrypted sum";
+        _commitSums(id);
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.ProofRequired.selector);
+        elections.publishPartialDecryption(id, "p1");
+        bytes memory share0 = abi.encodePacked("key share ", uint256(0));
+        bytes memory share1 = abi.encodePacked("key share ", uint256(1));
+        vm.startPrank(t1);
+        vm.expectRevert(EncryptedElection.WrongKeyShare.selector); // t2's key share
+        elections.publishProvenPartialDecryption(id, 0, "p1", share1, sum, _partialProof(id, t1, 0, share1, sum, "p1"));
+        vm.expectRevert(EncryptedElection.WrongSum.selector);
+        elections.publishProvenPartialDecryption(id, 0, "p1", share0, "another sum", hex"00");
+        vm.expectRevert(EncryptedElection.InvalidProof.selector); // the proof is for another partial
+        elections.publishProvenPartialDecryption(id, 0, "p1", share0, sum, _partialProof(id, t1, 0, share0, sum, "p0"));
+        vm.expectRevert(EncryptedElection.InvalidProof.selector); // or for another trustee
+        elections.publishProvenPartialDecryption(id, 0, "p1", share0, sum, _partialProof(id, t2, 0, share0, sum, "p1"));
+        elections.publishProvenPartialDecryption(id, 0, "p1", share0, sum, _partialProof(id, t1, 0, share0, sum, "p1"));
+        vm.expectRevert(EncryptedElection.AlreadyPublished.selector);
+        elections.publishProvenPartialDecryption(id, 0, "p1", share0, sum, _partialProof(id, t1, 0, share0, sum, "p1"));
+        vm.stopPrank();
+        assertEq(elections.partialHashOf(id, t1), keccak256("p1"));
+        assertEq(elections.getElection(id).partialsPublished, 1);
+    }
+
+    function test_withoutVerifierAProvenPartialGoesToTheLog() public {
+        uint256 id = _createOnly(schemeId);
+        uint256[] memory ids = new uint256[](3);
+        bytes32[] memory hashes = new bytes32[](3);
+        for (uint256 i = 0; i < 3; ++i) {
+            ids[i] = i;
+            hashes[i] = keccak256(abi.encodePacked("share", i));
+        }
+        vm.prank(admin);
+        elections.registerKeyShares(id, ids, hashes);
+        _confirmKey(id, keccak256("joint public key"));
+        _vote(id, a1, "x");
+        vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+        _commitSums(id);
+        vm.expectEmit(true, true, false, true, address(elections));
+        emit EncryptedElection.PartialDecryptionProof(id, t2, 0, keccak256("p"), abi.encodePacked("share", uint256(1)), hex"abcd");
+        vm.prank(t2);
+        elections.publishProvenPartialDecryption(
+            id, 0, "p", abi.encodePacked("share", uint256(1)), "the encrypted sum", hex"abcd"
+        );
+        // unproven partials are still accepted on such a chain
+        vm.prank(t1);
+        elections.publishPartialDecryption(id, "q");
+    }
+
+    function test_aTrusteeMayBeInAtMostSixSets() public {
+        address[] memory seven = new address[](7);
+        for (uint256 i = 0; i < 7; ++i) seven[i] = makeAddr(string(abi.encodePacked("trustee", i)));
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256("k"),
+            start: uint64(vm.getBlockTimestamp()),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 0,
+            precision: 1_000_000,
+            threshold: 4 // each trustee is in C(6, 3) = 20 sets
+        });
+        vm.prank(admin);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.createElection(c, cands, seven, "4 of 7", "");
+        c.threshold = 2; // C(6, 1) = 6 sets each
+        vm.prank(admin);
+        elections.createElection(c, cands, seven, "2 of 7", "");
     }
 
     function _storeKey(uint256 id, bytes memory key) internal {

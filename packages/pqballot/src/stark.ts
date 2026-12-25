@@ -16,6 +16,8 @@ interface Exports {
   stark_prove(params: number, pk: number, pkLen: number, choice: number, election: bigint, voter: number, seed: number): number;
   stark_verify(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, voter: number): number;
   stark_verify_chain(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, voter: number, allowDev: number): number;
+  stark_prove_partial(params: number, secret: number, secretLen: number, key: number, keyLen: number, ct: number, ctLen: number, d: number, dLen: number, election: bigint, trustee: number, setMask: number, seed: number): number;
+  stark_verify_partial_chain(params: number, key: number, keyLen: number, ct: number, ctLen: number, d: number, dLen: number, proof: number, proofLen: number, election: bigint, trustee: number, setMask: number, allowDev: number): number;
 }
 
 let stark: { x: Exports; mem: WasmMemory } | null = null;
@@ -112,6 +114,46 @@ export function verifyBallotProof(publicKey: Uint8Array, ballot: Uint8Array, pro
       return unwrap(
         mem.call([paramsBytes(scheme.params), publicKey, ciphertext, proof, voterBytes(voter)], ([[pp], [kp, kl], [cp, cl], [rp, rl], [vp]]) =>
           x.stark_verify_chain(pp, kp, kl, cp, cl, rp, rl, electionId, vp, scheme.params.insecure ? 1 : 0),
+        ),
+      );
+    });
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/**
+ * Proves that `partial` is the correct partial decryption of `encryptedSum` with the key share `secret`, whose
+ * public half `publicShare` was fixed before voting: `d = c1 S + f` with `B = A S + E`, |E| <= 31 and
+ * |f| < 2^floodBits. `setMask` is the set of a k-of-m election (0 when every trustee decrypts). The proof covers two
+ * candidates per part, about 310 KiB and 10 s per part at n = 4096.
+ */
+export function provePartialDecryption(schemeId: string, secret: Uint8Array, publicShare: Uint8Array, encryptedSum: Uint8Array, partial: Uint8Array, electionId: bigint, trustee: string, setMask = 0): Uint8Array {
+  const scheme = getScheme(schemeId);
+  if (!supportsProofs(scheme)) throw new Error(`${schemeId} does not support decryption proofs`);
+  const { x, mem } = need();
+  const seed = randomBytes(32);
+  return guarded(() => unwrap(
+    mem.call([paramsBytes(scheme.params), secret, publicShare, encryptedSum, partial, voterBytes(trustee), seed], ([[pp], [sp, sl], [kp, kl], [cp, cl], [dp, dl], [tp], [rp]]) =>
+      x.stark_prove_partial(pp, sp, sl, kp, kl, cp, cl, dp, dl, electionId, tp, setMask >>> 0, rp),
+    ),
+  )).slice();
+}
+
+/**
+ * Checks a partial decryption's proof with the chain's rules (as verifyBallotProof). Returns null when the partial
+ * is proven correct for this key share, sum, election, trustee and set, or the reason it is not.
+ */
+export function verifyPartialProof(schemeId: string, publicShare: Uint8Array, encryptedSum: Uint8Array, partial: Uint8Array, proof: Uint8Array, electionId: bigint, trustee: string, setMask = 0): string | null {
+  const scheme = getScheme(schemeId);
+  if (!supportsProofs(scheme)) return `${schemeId} does not support decryption proofs`;
+  try {
+    guarded(() => {
+      const { x, mem } = need();
+      return unwrap(
+        mem.call([paramsBytes(scheme.params), publicShare, encryptedSum, partial, proof, voterBytes(trustee)], ([[pp], [kp, kl], [cp, cl], [dp, dl], [rp, rl], [tp]]) =>
+          x.stark_verify_partial_chain(pp, kp, kl, cp, cl, dp, dl, rp, rl, electionId, tp, setMask >>> 0, scheme.params.insecure ? 1 : 0),
         ),
       );
     });

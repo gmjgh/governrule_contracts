@@ -4,6 +4,7 @@
 import { keccak_256 } from "@noble/hashes/sha3";
 import { getScheme } from "./scheme.js";
 import { hex, fromHex } from "./container.js";
+import { provePartialDecryption } from "./stark.js";
 
 /** What a trustee stores, for example in an encrypted file. Keep it secret until `destroy`. */
 export interface TrusteeShareRecord {
@@ -42,6 +43,16 @@ export function decryptOnce(record: TrusteeShareRecord, electionId: bigint, encr
   }
   const partial = getScheme(record.schemeId).partialDecrypt(fromHex(record.secret), encryptedSum);
   return { partial, record: { ...record, used: { sumHash, partial: hex(partial) } } };
+}
+
+/**
+ * A proof that the partial decryption this share made (decryptOnce) is correct, for EncryptedElection's proven
+ * publish functions. Needs initStark() and a scheme that supports proofs. Call it before `destroyShare`.
+ */
+export function proveDecryption(record: TrusteeShareRecord, electionId: bigint, encryptedSum: Uint8Array, trustee: string): Uint8Array {
+  if (!record.used || record.destroyed || !record.secret) throw new Error("decrypt with this share first, and prove before destroying it");
+  if (record.used.sumHash !== hex(keccak_256(encryptedSum))) throw new Error("this share decrypted a different sum");
+  return provePartialDecryption(record.schemeId, fromHex(record.secret), fromHex(record.publicShare), encryptedSum, fromHex(record.used.partial), electionId, trustee, 0);
 }
 
 /** Wipes the secret once the result is final. The record keeps what is needed to show what was published. */

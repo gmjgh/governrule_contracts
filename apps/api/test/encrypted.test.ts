@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { assignSets, castBallot, castProvenBallot, combineThresholdBundles, dealThresholdShare, getScheme, hex, fromHex, initStark, thresholdPartialDecrypt } from "@universitas/pqballot";
+import { assignSets, castBallot, castProvenBallot, combineThresholdBundles, dealSetKeys, getScheme, hex, fromHex, initStark, provePartialDecryption, thresholdPartialDecrypt, thresholdPublicKey, thresholdSetSecret, thresholdSets } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -60,16 +60,17 @@ suite("post-quantum encrypted election on devnet", () => {
 
     // 1. trustees generate key shares; the joint public key is their sum
     const setup = scheme.newSetup();
-    const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 2));
-    const publicKey = scheme.combinePublicShares(shares.map((s) => s.public));
-    // k of m: every trustee deals its share to the others (over a private channel in real use) and keeps the sum
     const m = TRUSTEE_KEYS.length;
-    const thresholdShares = k
-      ? (() => {
-          const dealt = shares.map((s) => dealThresholdShare(SCHEME, s.secret, m, k));
-          return TRUSTEE_KEYS.map((_, j) => combineThresholdBundles(SCHEME, j, dealt.map((d) => d[j])));
-        })()
-      : [];
+    const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 2));
+    // k of m: each set of m - k + 1 trustees gets a key share of its own, dealt by its lowest member to the others
+    // (over a private channel in real use); every member checks its key shares against their public halves
+    const dealt = k ? TRUSTEE_KEYS.map((_, j) => dealSetKeys(SCHEME, setup, 2, m, k, j)) : [];
+    const setShares = new Map(dealt.flatMap((d) => [...d.publicShares]));
+    const publicKey = k ? thresholdPublicKey(SCHEME, m, k, setShares) : scheme.combinePublicShares(shares.map((s) => s.public));
+    const thresholdShares = k ? TRUSTEE_KEYS.map((_, j) => combineThresholdBundles(SCHEME, j, dealt.map((d) => d.bundles[j]), setShares)) : [];
+    // the public half of each key share, by trustee index (all decrypt) or by set (k of m)
+    const keyIds = k ? thresholdSets(m, k) : TRUSTEE_KEYS.map((_, i) => i);
+    const keyShareOf = (id: number) => (k ? setShares.get(id)! : shares[id].public);
     const present = TRUSTEE_KEYS.map((_, i) => i).filter((i) => !absent.includes(i));
 
     // 2. the organiser creates the election and publishes the key
@@ -94,6 +95,8 @@ suite("post-quantum encrypted election on devnet", () => {
     const list = await get("/encrypted-elections");
     const id = Number(list.items[0].id);
     await send(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
+    // the organiser registers the key shares the partial decryptions will be proven against, before any confirmation
+    await send(ADMIN, "registerKeyShares", [BigInt(id), keyIds.map(BigInt), keyIds.map((i) => keccak256(keyShareOf(i)))]);
     // every trustee checks that the key is the one built from all trustees' shares; voting waits for all of them
     for (const k of TRUSTEE_KEYS) await send(k, "confirmPublicKey", [BigInt(id), keccak256(publicKey)]);
     await rpcCall("evm_increaseTime", [120]);
@@ -151,17 +154,29 @@ suite("post-quantum encrypted election on devnet", () => {
     expect(own.sum).toBe(sumInfo.sum);
     const sum = fromHex(own.sum);
     for (const i of present) await send(TRUSTEE_KEYS[i], "commitEncryptedSum", [BigInt(id), keccak256(sum)]);
+    const publish = async (who: number, mask: number, secret: Uint8Array, d: Uint8Array) => {
+      if (proven) {
+        // with a proof scheme every partial carries its proof of correctness against the registered key share
+        const trustee = privateKeyToAccount(TRUSTEE_KEYS[who]).address;
+        const keyShare = keyShareOf(k ? mask : who);
+        const proof = provePartialDecryption(SCHEME, secret, keyShare, sum, d, BigInt(id), trustee, mask);
+        await send(TRUSTEE_KEYS[who], "publishProvenPartialDecryption", [BigInt(id), BigInt(mask), hex(d), hex(keyShare), hex(sum), hex(proof)]);
+      } else if (k) {
+        await send(TRUSTEE_KEYS[who], "publishSetPartialDecryption", [BigInt(id), BigInt(mask), hex(d)]);
+      } else {
+        await send(TRUSTEE_KEYS[who], "publishPartialDecryption", [BigInt(id), hex(d)]);
+      }
+    };
     if (k) {
       for (const [mask, who] of assignSets(m, k, present)) {
-        await send(TRUSTEE_KEYS[who], "publishSetPartialDecryption", [BigInt(id), BigInt(mask), hex(thresholdPartialDecrypt(SCHEME, thresholdShares[who], mask, sum))]);
+        await publish(who, mask, thresholdSetSecret(thresholdShares[who], mask), thresholdPartialDecrypt(SCHEME, thresholdShares[who], mask, sum));
       }
     } else {
-      for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
-        await send(TRUSTEE_KEYS[i], "publishPartialDecryption", [BigInt(id), hex(scheme.partialDecrypt(shares[i].secret, sum))]);
-      }
+      for (let i = 0; i < TRUSTEE_KEYS.length; i++) await publish(i, 0, shares[i].secret, scheme.partialDecrypt(shares[i].secret, sum));
     }
     const check = await get(`/encrypted-elections/${id}/verify`);
     expect(check.checksPassed).toBe(true);
+    expect(check.partialProofsChecked).toBe(proven ? true : null);
     // academics 250,000 points each, staff 100,000, students 75,000
     expect(check.totals).toEqual(proven ? ["250000", "350000"] : ["325000", "350000"]);
 
@@ -177,8 +192,13 @@ suite("post-quantum encrypted election on devnet", () => {
 
   it("runs it with 2 of 3 trustees: the result is decided with the third trustee absent", () => runElection(SCHEME, false, 2, [2]));
 
-  it("runs it with proven ballots: every ballot carries a zero-knowledge validity proof", async () => {
+  it("runs it with proven ballots: every ballot and every partial decryption carries a zero-knowledge proof", async () => {
     await initStark();
     await runElection("lwe-regev-v1:dev-goldilocks-n64", true);
-  });
+  }, 240_000);
+
+  it("runs it with proven ballots and 2 of 3 trustees: each set's partial is proven against its own key share", async () => {
+    await initStark();
+    await runElection("lwe-regev-v1:dev-goldilocks-n64", true, 2, [2]);
+  }, 240_000);
 });

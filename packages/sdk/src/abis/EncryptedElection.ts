@@ -91,6 +91,19 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "MAX_SETS_PER_TRUSTEE",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_TRUSTEES",
     "inputs": [],
     "outputs": [
@@ -777,6 +790,49 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "keyShareHashOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "keyId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "keySharesRegistered",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "partialHashOf",
     "inputs": [
       {
@@ -795,6 +851,25 @@ export const EncryptedElectionAbi = [
         "name": "",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "partialProofsRequired",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -913,6 +988,44 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
+    "name": "publishProvenPartialDecryption",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "setMask",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "share",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "keyShare",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "encryptedSum",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "publishPublicKey",
     "inputs": [
       {
@@ -947,6 +1060,29 @@ export const EncryptedElectionAbi = [
         "name": "share",
         "type": "bytes",
         "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "registerKeyShares",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "keyIds",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "hashes",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       }
     ],
     "outputs": [],
@@ -1656,6 +1792,74 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "event",
+    "name": "KeySharesRegistered",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "keyIds",
+        "type": "uint256[]",
+        "indexed": false,
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "hashes",
+        "type": "bytes32[]",
+        "indexed": false,
+        "internalType": "bytes32[]"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PartialDecryptionProof",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "trustee",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "setMask",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "shareHash",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "keyShare",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "PartialDecryptionPublished",
     "inputs": [
       {
@@ -1987,6 +2191,11 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "error",
+    "name": "KeySharesMissing",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NotActive",
     "inputs": []
   },
@@ -2013,6 +2222,11 @@ export const EncryptedElectionAbi = [
   {
     "type": "error",
     "name": "NotTrustee",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ProofRequired",
     "inputs": []
   },
   {
@@ -2085,6 +2299,11 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "error",
+    "name": "WrongKeyShare",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "WrongPhase",
     "inputs": []
   },
@@ -2096,6 +2315,11 @@ export const EncryptedElectionAbi = [
   {
     "type": "error",
     "name": "WrongScheme",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "WrongSum",
     "inputs": []
   },
   {

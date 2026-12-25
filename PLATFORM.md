@@ -96,11 +96,23 @@ each trustee computes the encrypted sum from the log on its own node (`Universit
 server's copy) and calls `commitEncryptedSum` with its hash. Partial decryptions are accepted only once every hash
 agrees; a disagreement marks the election as disputed. Then `publishPartialDecryption` and `submitResult`.
 
-With `threshold` k in the election's config, any k of the m trustees can decrypt. Right after key generation each
-trustee splits its secret share with `dealThresholdShare` and sends one bundle privately to each trustee, who adds
-them up with `combineThresholdBundles`. After voting, k commitments to the sum are enough; for each set of
-m - k + 1 trustees one present member calls `publishSetPartialDecryption` (`assignSets` says who), and k agreeing
-`submitResult` calls decide the election. Details: docs/encrypted-ballot-spec.md, section 14.
+With `threshold` k in the election's config, any k of the m trustees can decrypt. Every set of m - k + 1 trustees
+gets a key share of its own: each trustee runs `dealSetKeys` for the sets it is the lowest member of, publishes their
+public halves and sends one bundle privately to each member. The election key is `thresholdPublicKey` of all the sets'
+public halves. Each trustee runs `combineThresholdBundles`, which checks every key share it received against its
+public half and names a dealer who sent a wrong one (`BadDealerError`). After voting, k commitments to the sum are
+enough; for each set one present member publishes its partial decryption (`assignSets` says who), and k agreeing
+`submitResult` calls decide the election. A trustee may be in at most 6 sets (for example 2 of 7, 3 of 5 or 6 of 7).
+Details: docs/encrypted-ballot-spec.md, sections 14 and 15.
+
+**Proven partial decryptions.** Before any trustee confirms the key, the organiser calls `registerKeyShares` with the
+hash of every key share's public half (one per trustee when all decrypt, one per set with k of m). After voting each
+trustee proves its partial decryption with `provePartialDecryption` (or `proveDecryption` on a stored share record) and
+publishes it with `publishProvenPartialDecryption(electionId, setMask, share, keyShare, encryptedSum, proof)`
+(setMask 0 when all decrypt). On Universitas the precompile at 0xBA12 checks the proof and the contract refuses
+unproven partials; on a chain without it the proof goes into the log and `/encrypted-elections/:id/verify` checks
+every partial (`partialProofsChecked`). A proof part covers two candidates: about 10 s to make and 0.2 s to check at
+n = 4096, and 311 KiB.
 
 The encryption is replaceable. `CryptoSchemeRegistry` lists the accepted schemes; governance adds new ones and marks old
 ones Deprecated or Broken, and each election pins its scheme. The default is a hybrid that splits every vote across two
@@ -178,6 +190,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- Checking ballot proofs in consensus (Besu precompile), private weights, proofs for hybrid ballots and for
-  decryption, and k-of-m trustees; see docs/encrypted-ballot-spec.md, sections 12.5 and 13.5.
+- Private weights, proofs for hybrid ballots, the private channel that carries trustees' key shares, and a
+  lattice-estimator check of the parameters; see docs/encrypted-ballot-spec.md, sections 13.6, 14.5 and 15.6.
 - Streaming chat replies and conversation history storage (history stays in the browser).

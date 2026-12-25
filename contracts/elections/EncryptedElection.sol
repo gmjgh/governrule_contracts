@@ -10,6 +10,7 @@ import {IHierarchyTokenStructureSnapshots} from "../interfaces/IHierarchyTokenSt
 import {CryptoSchemeRegistry} from "../crypto/CryptoSchemeRegistry.sol";
 import {BlobStore} from "../crypto/BlobStore.sol";
 import {IBallotVerifier} from "../crypto/IBallotVerifier.sol";
+import {IPartialVerifier} from "../crypto/IPartialVerifier.sol";
 
 /// @title EncryptedElection
 /// @notice Secret-ballot elections with post-quantum encrypted ballots (prototype of docs/encrypted-ballot-spec.md).
@@ -20,9 +21,12 @@ import {IBallotVerifier} from "../crypto/IBallotVerifier.sol";
 /// the encrypted weighted sum. After voting closes every trustee publishes a partial decryption, then submits the
 /// totals; when all agree, the result is final.
 ///
-/// Prototype limits, to be closed by the proof layer: the voter's weight is public (taken from the snapshot, not
-/// hidden inside the ballot), the contract cannot check that a ballot is a valid one-hot vector unless the scheme
-/// has a verifier, and partial decryptions carry no proof of correctness.
+/// When the scheme's verifier also checks partial decryptions (IPartialVerifier), the organiser registers the hash
+/// of every key share's public half before the trustees confirm the key, and only partial decryptions proven against
+/// those key shares are accepted. Without such a verifier (a chain without the precompiles) a proven partial carries
+/// its proof in the `PartialDecryptionProof` event, and the tally software checks it.
+///
+/// Prototype limit: the voter's weight is public (taken from the snapshot, not hidden inside the ballot).
 contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, HistoryWriter {
     bytes32 public constant ORGANISER_ROLE = keccak256("ORGANISER_ROLE");
     uint256 public constant BPS = 10_000;
@@ -109,6 +113,12 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => uint256) public setCountOf;
     mapping(uint256 electionId => mapping(address trustee => uint256)) public trusteeIndexPlusOne;
     mapping(uint256 electionId => mapping(uint256 setMask => bytes32)) public setPartialHashOf;
+    /// keccak256 of the public half of each key share: by trustee index when every trustee decrypts, by set mask for
+    /// k-of-m trustees. Registered once by the organiser, before any trustee confirms the key.
+    mapping(uint256 electionId => mapping(uint256 keyId => bytes32)) public keyShareHashOf;
+    mapping(uint256 electionId => bool) public keySharesRegistered;
+    /// True when the election's verifier checks partial decryptions: only proven ones are then accepted.
+    mapping(uint256 electionId => bool) public partialProofsRequired;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -121,6 +131,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     uint256 public constant MAX_TRUSTEES = 16;
     /// Each set adds a partial decryption and its flooding noise: C(m, k - 1) sets at most.
     uint256 public constant MAX_SETS = 64;
+    /// A proof bounds each partial's flooding noise below 2^40, but a trustee who publishes s sets can still move each
+    /// result by up to s * 2^40. With each trustee in at most 6 sets that stays well under the margin of 2^43, and a
+    /// result whose noise exceeds 2^42 is refused by the tally (spec, section 15). C(m - 1, k - 1) sets hold a trustee.
+    uint256 public constant MAX_SETS_PER_TRUSTEE = 6;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -154,6 +168,11 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     event BallotProof(uint256 indexed electionId, address indexed voter, bytes32 ballotHash, bytes proof);
     event PublicKeyConfirmed(uint256 indexed electionId, address indexed trustee);
     event EncryptedSumCommitted(uint256 indexed electionId, address indexed trustee, bytes32 sumHash);
+    event KeySharesRegistered(uint256 indexed electionId, uint256[] keyIds, bytes32[] hashes);
+    /// @dev The key share's public half travels with the proof, so the tally can check it against the registered hash.
+    event PartialDecryptionProof(
+        uint256 indexed electionId, address indexed trustee, uint256 setMask, bytes32 shareHash, bytes keyShare, bytes proof
+    );
     event SetPartialDecryptionPublished(
         uint256 indexed electionId, address indexed trustee, uint256 indexed setMask, bytes32 partialHash, bytes share
     );
@@ -179,6 +198,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     error KeyNotConfirmed();
     error SumNotAgreed();
     error NotInSet();
+    error ProofRequired();
+    error KeySharesMissing();
+    error WrongKeyShare();
+    error WrongSum();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor(address trustedForwarder) ERC2771ContextUpgradeable(trustedForwarder) {}
@@ -233,10 +256,16 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         _trustees[electionId] = trustees;
         uint256 k = config.threshold == 0 ? trustees.length : config.threshold;
         uint256 sets = _binomial(trustees.length, k - 1);
-        if (sets > MAX_SETS) revert InvalidConfig();
+        if (sets > MAX_SETS || _binomial(trustees.length - 1, k - 1) > MAX_SETS_PER_TRUSTEE) revert InvalidConfig();
         thresholdOf[electionId] = k;
         setCountOf[electionId] = sets;
-        verifierOf[electionId] = schemes.scheme(config.schemeId).verifier;
+        address verifier = schemes.scheme(config.schemeId).verifier;
+        verifierOf[electionId] = verifier;
+        if (verifier != address(0)) {
+            (bool ok, bytes memory out) =
+                verifier.staticcall(abi.encodeCall(IPartialVerifier.supportsPartialProofs, ()));
+            partialProofsRequired[electionId] = ok && out.length == 32 && abi.decode(out, (bool));
+        }
         emit ElectionCreated(
             electionId,
             config.contextId,
@@ -269,6 +298,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     function confirmPublicKey(uint256 electionId, bytes32 publicKeyHash) external {
         Election storage e = _elections[electionId];
         if (e.status != Status.Active) revert NotActive();
+        if (partialProofsRequired[electionId] && !keySharesRegistered[electionId]) revert KeySharesMissing();
         address trustee = _msgSender();
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
         if (publicKeyHash != e.config.publicKeyHash) revert WrongPublicKey();
@@ -276,6 +306,31 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         keyConfirmedBy[electionId][trustee] = true;
         keyConfirmations[electionId] += 1;
         emit PublicKeyConfirmed(electionId, trustee);
+    }
+
+    /// @notice Registers the hash of every key share's public half, once, before any trustee confirms the key: for
+    /// each trustee index (0 .. m - 1) when every trustee decrypts, for each set mask with k-of-m trustees. Trustees
+    /// check, before they confirm, that the joint key is the sum of exactly these shares.
+    function registerKeyShares(uint256 electionId, uint256[] calldata keyIds, bytes32[] calldata hashes)
+        external
+        onlyRole(ORGANISER_ROLE)
+    {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (keySharesRegistered[electionId] || keyConfirmations[electionId] != 0) revert AlreadyPublished();
+        uint256 m = _trustees[electionId].length;
+        uint256 k = thresholdOf[electionId];
+        if (keyIds.length != hashes.length || keyIds.length != setCountOf[electionId]) revert InvalidConfig();
+        for (uint256 i = 0; i < keyIds.length; ++i) {
+            uint256 id = keyIds[i];
+            bool valid = k == m ? id < m : (id >> m == 0 && _popcount(id) == m - k + 1);
+            if (!valid || hashes[i] == bytes32(0) || keyShareHashOf[electionId][id] != bytes32(0)) {
+                revert InvalidConfig();
+            }
+            keyShareHashOf[electionId][id] = hashes[i];
+        }
+        keySharesRegistered[electionId] = true;
+        emit KeySharesRegistered(electionId, keyIds, hashes);
     }
 
     function storePublicKeyChunk(uint256 electionId, uint256 index, bytes calldata chunk) external {
@@ -416,35 +471,66 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
     /// @notice A trustee's partial decryption of the agreed encrypted sum (see `commitEncryptedSum`).
     function publishPartialDecryption(uint256 electionId, bytes calldata share) external {
-        Election storage e = _elections[electionId];
-        _requireDecryptionPhase(e);
-        address trustee = _msgSender();
-        if (!isTrustee[electionId][trustee]) revert NotTrustee();
-        if (sumCommitments[electionId] < thresholdOf[electionId]) revert SumNotAgreed();
-        if (partialHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
-        if (thresholdOf[electionId] != _trustees[electionId].length) revert WrongPhase(); // use the set version
-        bytes32 h = keccak256(share);
-        partialHashOf[electionId][trustee] = h;
-        e.partialsPublished += 1;
-        emit PartialDecryptionPublished(electionId, trustee, h, share);
+        if (partialProofsRequired[electionId]) revert ProofRequired();
+        _recordPartial(electionId, _msgSender(), 0, share);
     }
 
     /// @notice A trustee's partial decryption of the agreed sum for one set of m - k + 1 trustees it belongs to
     /// (bit i of `setMask` = trustee i). Each set is published once, by any of its members.
     function publishSetPartialDecryption(uint256 electionId, uint256 setMask, bytes calldata share) external {
+        if (partialProofsRequired[electionId]) revert ProofRequired();
+        _recordPartial(electionId, _msgSender(), setMask, share);
+    }
+
+    /// @notice A partial decryption with its proof of correctness (setMask 0 when every trustee decrypts). The key
+    /// share must be the one registered for this trustee or set, and the sum the one the trustees agreed on. With an
+    /// on-chain verifier the proof is checked here; otherwise it goes into `PartialDecryptionProof` for the tally.
+    function publishProvenPartialDecryption(
+        uint256 electionId,
+        uint256 setMask,
+        bytes calldata share,
+        bytes calldata keyShare,
+        bytes calldata encryptedSum,
+        bytes calldata proof
+    ) external {
+        address trustee = _msgSender();
+        uint256 index = trusteeIndexPlusOne[electionId][trustee];
+        if (index == 0) revert NotTrustee();
+        if (!keySharesRegistered[electionId]) revert KeySharesMissing();
+        uint256 keyId = thresholdOf[electionId] == _trustees[electionId].length ? index - 1 : setMask;
+        if (keccak256(keyShare) != keyShareHashOf[electionId][keyId]) revert WrongKeyShare();
+        if (keccak256(encryptedSum) != agreedSumHash[electionId]) revert WrongSum();
+        _recordPartial(electionId, trustee, setMask, share); // the phase, set and duplicate checks come first
+        if (partialProofsRequired[electionId]) {
+            if (setMask > type(uint32).max) revert NotInSet();
+            if (!IPartialVerifier(verifierOf[electionId]).verifyPartial(
+                    electionId, trustee, uint32(setMask), keyShare, encryptedSum, share, proof
+                )) revert InvalidProof();
+        } else {
+            emit PartialDecryptionProof(electionId, trustee, setMask, keccak256(share), keyShare, proof);
+        }
+    }
+
+    function _recordPartial(uint256 electionId, address trustee, uint256 setMask, bytes calldata share) internal {
         Election storage e = _elections[electionId];
         _requireDecryptionPhase(e);
-        address trustee = _msgSender();
         uint256 index = trusteeIndexPlusOne[electionId][trustee];
         if (index == 0) revert NotTrustee();
         if (sumCommitments[electionId] < thresholdOf[electionId]) revert SumNotAgreed();
         uint256 m = _trustees[electionId].length;
+        bytes32 h = keccak256(share);
+        e.partialsPublished += 1;
+        if (thresholdOf[electionId] == m) {
+            if (setMask != 0) revert NotInSet(); // every trustee decrypts: no sets
+            if (partialHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+            partialHashOf[electionId][trustee] = h;
+            emit PartialDecryptionPublished(electionId, trustee, h, share);
+            return;
+        }
         if (setMask >> m != 0 || _popcount(setMask) != m - thresholdOf[electionId] + 1) revert NotInSet();
         if (setMask & (1 << (index - 1)) == 0) revert NotInSet();
         if (setPartialHashOf[electionId][setMask] != bytes32(0)) revert AlreadyPublished();
-        bytes32 h = keccak256(share);
         setPartialHashOf[electionId][setMask] = h;
-        e.partialsPublished += 1;
         emit SetPartialDecryptionPublished(electionId, trustee, setMask, h, share);
     }
 

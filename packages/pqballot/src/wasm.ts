@@ -13,6 +13,7 @@ interface Exports {
   wasm_encrypt(params: number, pk: number, pkLen: number, m: number, slots: number, rnd: number, rndLen: number): number;
   wasm_tally_add(params: number, acc: number, accLen: number, ct: number, ctLen: number, weight: number): number;
   wasm_partial_decrypt(params: number, secret: number, secretLen: number, ct: number, ctLen: number, rnd: number, rndLen: number): number;
+  wasm_key_check(params: number, secret: number, secretLen: number, pk: number, pkLen: number): number;
 }
 
 /** The 48-byte parameter block both WebAssembly modules take: n, etaS, etaE, floodBits (u32), q, t (u128). */
@@ -124,6 +125,18 @@ export class WasmLwe {
     return this.run("tally", [paramsBytes(p), acc ?? new Uint8Array(0), ct], ([[pp], [ap, al], [cp, cl]]) =>
       this.x.wasm_tally_add(pp, ap, acc ? al : 0, cp, cl, Number(weight)),
     );
+  }
+
+  /** Largest |E| in B - A S, or null when the shares do not decode or do not belong together. */
+  keyShareError(p: LweParams, secret: Uint8Array, pk: Uint8Array): bigint | null {
+    let out: Uint8Array;
+    try {
+      out = this.mem.call([paramsBytes(p), secret, pk], ([[pp], [sp, sl], [kp, kl]]) => this.x.wasm_key_check(pp, sp, sl, kp, kl));
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) this.reset();
+      throw e;
+    }
+    return out.length === 8 ? new DataView(out.buffer, out.byteOffset, 8).getBigUint64(0, true) : null;
   }
 
   partialDecrypt(p: LweParams, secret: Uint8Array, ct: Uint8Array, slots: number): Uint8Array {

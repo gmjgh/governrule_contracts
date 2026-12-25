@@ -25,7 +25,7 @@ import {
   CryptoSchemeRegistryAbi,
   EncryptedElectionAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, checkBallot as pqCheckBallot } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -492,7 +492,7 @@ export class UniversitasClient {
     return { total: count, items: await Promise.all(ids.map((i) => this.encryptedElection(i))) };
   }
 
-  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "SetPartialDecryptionPublished" | "BallotProof", electionId: bigint) {
+  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "SetPartialDecryptionPublished" | "BallotProof" | "PartialDecryptionProof", electionId: bigint) {
     return (await this.publicClient.getContractEvents({
       address: this.deployment.encryptedElections,
       abi: EncryptedElectionAbi,
@@ -608,7 +608,11 @@ export class UniversitasClient {
       this.read<Hex>(this.deployment.encryptedElections, EncryptedElectionAbi, "agreedSumHash", [electionId]),
     ]);
     // all trustees (one partial each), or k of m (one partial per set of m - k + 1 trustees)
-    const partials = [...partialLogs, ...setPartialLogs].map((l) => pqFromHex(l.args.share as Hex));
+    const published = [
+      ...partialLogs.map((l) => ({ trustee: l.args.trustee as Address, setMask: 0n, share: l.args.share as Hex })),
+      ...setPartialLogs.map((l) => ({ trustee: l.args.trustee as Address, setMask: BigInt(l.args.setMask), share: l.args.share as Hex })),
+    ];
+    const partials = published.map((p) => pqFromHex(p.share));
     const { keccak256 } = await import("viem");
     // the trustees decrypted the sum they committed to; it must be the sum anyone recomputes from the log
     const sumMatchesCommitment = agreed === keccak256(s.sum as Hex);
@@ -616,7 +620,11 @@ export class UniversitasClient {
       return { complete: false, partials: partials.length, needed: e.trusteeSets, threshold: e.threshold, trustees: e.trustees.length };
     }
     if (s.proofsChecked === false) throw new Error("load the proof module (initStark) to check the ballots' proofs before verifying the result");
+    const partialCheck = await this.checkPartialProofs(electionId, e.scheme.name, s.sum as Hex, published, s.onChainVerifier);
+    if (partialCheck.checked === false) throw new Error("load the proof module (initStark) to check the partial decryptions' proofs before verifying the result");
     const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
+    r.problems.push(...partialCheck.problems);
+    if (partialCheck.problems.length) r.ok = false;
     const recorded = e.totals.map((x) => BigInt(x));
     return {
       complete: true,
@@ -630,7 +638,49 @@ export class UniversitasClient {
       matchesRecorded: recorded.length === 0 ? null : recorded.every((x, i) => x === r.totals[i]),
       sumMatchesCommitment,
       excludedBallots: s.excluded,
+      partialProofsChecked: partialCheck.checked,
     };
+  }
+
+  /**
+   * Checks the proofs of the published partial decryptions. With an on-chain verifier the contract has already
+   * checked them (checked: true). Otherwise, once the organiser has registered key shares for a scheme that carries
+   * proofs, every partial must have a `PartialDecryptionProof` whose key share matches the registered hash and whose
+   * proof verifies; each one that does not is reported. checked is null when no proofs are expected, and false when
+   * the proof module is not loaded.
+   */
+  private async checkPartialProofs(electionId: bigint, schemeName: string, sum: Hex, published: { trustee: Address; setMask: bigint; share: Hex }[], onChain: boolean) {
+    const ee = this.deployment.encryptedElections;
+    const problems: string[] = [];
+    const registered = await this.read<boolean>(ee, EncryptedElectionAbi, "keySharesRegistered", [electionId]);
+    if (!registered || !pqSupportsProofs(pqGetScheme(schemeName))) return { checked: null as boolean | null, problems };
+    if (onChain) return { checked: true as boolean | null, problems };
+    if (!pqStarkReady()) return { checked: false as boolean | null, problems };
+    const { keccak256 } = await import("viem");
+    const [proofLogs, trustees, k] = await Promise.all([
+      this.encryptedLogs("PartialDecryptionProof", electionId),
+      this.read<Address[]>(ee, EncryptedElectionAbi, "trusteesOf", [electionId]),
+      this.read<bigint>(ee, EncryptedElectionAbi, "thresholdOf", [electionId]),
+    ]);
+    const allDecrypt = Number(k) === trustees.length;
+    const proofOf = new Map(proofLogs.map((l) => [`${(l.args.trustee as string).toLowerCase()}:${BigInt(l.args.setMask)}:${l.args.shareHash}`, l.args]));
+    for (const p of published) {
+      const who = `${p.trustee}${p.setMask ? ` for set ${p.setMask}` : ""}`;
+      const log = proofOf.get(`${p.trustee.toLowerCase()}:${p.setMask}:${keccak256(p.share)}`);
+      if (!log) {
+        problems.push(`the partial decryption of ${who} has no proof`);
+        continue;
+      }
+      const keyId = allDecrypt ? BigInt(trustees.findIndex((t) => t.toLowerCase() === p.trustee.toLowerCase())) : p.setMask;
+      const registeredHash = await this.read<Hex>(ee, EncryptedElectionAbi, "keyShareHashOf", [electionId, keyId]);
+      if (keccak256(log.keyShare as Hex) !== registeredHash) {
+        problems.push(`the partial decryption of ${who} is proven against a key share that was not registered`);
+        continue;
+      }
+      const why = pqVerifyPartialProof(schemeName, pqFromHex(log.keyShare as Hex), pqFromHex(sum), pqFromHex(p.share), pqFromHex(log.proof as Hex), electionId, p.trustee, Number(p.setMask));
+      if (why !== null) problems.push(`the partial decryption of ${who} is not proven correct: ${why}`);
+    }
+    return { checked: true as boolean | null, problems };
   }
 
   castEncryptedBallotCalldata(electionId: bigint, ballot: Hex, proof: Hex = "0x"): Hex {

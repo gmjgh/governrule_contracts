@@ -79,6 +79,28 @@ export function keygenShare(p: LweParams, seed: Uint8Array, slots: number) {
   return { secret: { seed, slots, s } as LweSecretShare, public: { seed, slots, b } as LwePublicKey };
 }
 
+/** Largest |E| in B - A S, or null when the shares disagree on the seed or the number of slots. */
+export function keyShareError(p: LweParams, share: LweSecretShare, pk: LwePublicKey): bigint | null {
+  const { n, q } = p;
+  const L = share.slots;
+  if (pk.slots !== L || !sameBytes(share.seed, pk.seed) || share.s.length !== n * L) return null;
+  let worst = 0n;
+  for (let i = 0; i < n; i++) {
+    const row = expandRow(pk.seed, i, n, q);
+    for (let l = 0; l < L; l++) {
+      let acc = pk.b[i * L + l];
+      for (let j = 0; j < n; j++) {
+        const sj = share.s[j * L + l];
+        if (sj !== 0) acc -= row[j] * BigInt(sj);
+      }
+      let e = mod(acc, q);
+      if (e > q / 2n) e = q - e;
+      if (e > worst) worst = e;
+    }
+  }
+  return worst;
+}
+
 /** The joint public key is the sum of the trustees' public shares. */
 export function combinePublicShares(p: LweParams, shares: readonly LwePublicKey[]): LwePublicKey {
   const [first] = shares;

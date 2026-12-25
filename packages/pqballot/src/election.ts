@@ -64,7 +64,10 @@ export function decryptResult(schemeId: string, sum: Uint8Array, partials: reado
   const r = scheme.combine(sum, partials);
   const totalVotes = r.values.reduce((s, v) => s + v, 0n);
   const problems: string[] = [];
+  // One bit of margin below the budget: with proven partials a publisher can still move a slot by its sets' bounded
+  // noise, and a forged shift of a whole vote would show as noise above 2^(budget - 1) (spec, section 15).
   if (r.noiseBits >= r.budgetBits) problems.push("noise budget exceeded: the result cannot be trusted");
+  else if (r.noiseBits >= r.budgetBits - 1) problems.push("noise is within one bit of the budget: the result cannot be trusted");
   if (totalVotes > castWeight) problems.push("totals exceed the weight of the ballots cast: a ballot or a partial decryption is invalid");
   return { totals: r.values, blankWeight: castWeight - totalVotes, noiseBits: r.noiseBits, budgetBits: r.budgetBits, ok: problems.length === 0, problems };
 }

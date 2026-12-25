@@ -30,6 +30,11 @@ export interface BallotScheme {
   /** Sum of weight * ciphertext over all ballots. */
   tally(ballots: readonly { ciphertext: Uint8Array; weight: bigint }[]): Uint8Array;
   partialDecrypt(secret: Uint8Array, encryptedSum: Uint8Array): Uint8Array;
+  /**
+   * Null when `secret` is the secret half of the public share `publicShare` (for LWE: same seed and slots, and
+   * B - A S has no coefficient above etaE), otherwise the reason. A trustee runs this on every key share it receives.
+   */
+  checkKeyShare(secret: Uint8Array, publicShare: Uint8Array): string | null;
   combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]): DecryptResult;
 }
 
@@ -118,6 +123,22 @@ export class LweScheme implements BallotScheme {
     if (w) return w.partialDecrypt(this.params, secret, encryptedSum, share.slots);
     return lwe.encodePartial(this.params, lwe.partialDecrypt(this.params, share, lwe.decodeCiphertext(this.params, encryptedSum)));
   }
+  checkKeyShare(secret: Uint8Array, publicShare: Uint8Array) {
+    const w = this.fast();
+    let worst: bigint | null;
+    if (w) {
+      worst = w.keyShareError(this.params, secret, publicShare);
+    } else {
+      worst = null;
+      try {
+        worst = lwe.keyShareError(this.params, lwe.decodeSecretShare(secret), lwe.decodePublicKey(this.params, publicShare));
+      } catch {
+        worst = null;
+      }
+    }
+    if (worst === null) return "the key share does not decode or does not belong to this public share";
+    return worst <= BigInt(this.params.etaE) ? null : `the key share does not match its public share (an error of ${worst}, more than ${this.params.etaE})`;
+  }
   combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]) {
     const ct = lwe.decodeCiphertext(this.params, encryptedSum);
     return lwe.combine(this.params, ct, partials.map((p) => lwe.decodePartial(this.params, p, ct.c2.length)));
@@ -184,6 +205,17 @@ export class HybridScheme implements BallotScheme {
     const [sa, sb] = unpack(secret);
     const [ca, cb] = unpack(encryptedSum);
     return pack([this.first.partialDecrypt(sa, ca), this.second.partialDecrypt(sb, cb)]);
+  }
+  checkKeyShare(secret: Uint8Array, publicShare: Uint8Array) {
+    let s: Uint8Array[], k: Uint8Array[];
+    try {
+      s = unpack(secret);
+      k = unpack(publicShare);
+    } catch {
+      return "the key share does not decode";
+    }
+    if (s.length !== 2 || k.length !== 2) return "a hybrid key share has two parts";
+    return this.first.checkKeyShare(s[0], k[0]) ?? this.second.checkKeyShare(s[1], k[1]);
   }
   combine(encryptedSum: Uint8Array, partials: readonly Uint8Array[]) {
     const [ca, cb] = unpack(encryptedSum);

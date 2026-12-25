@@ -1,20 +1,24 @@
-// k-of-m trustees by replicated additive sharing (also called CNF sharing).
+// k-of-m trustees with one short key per set of trustees (replicated secret sharing with short pieces).
 //
-// Every trustee's secret share S_i is split into additive pieces, one for each set T of m - k + 1 trustees; each
-// piece goes to every member of its set. Any k trustees together hold a member of every set, so they hold every
-// piece. A holder adds up, for each set T, the pieces that all the dealers sent for T: R_T = sum_i S_i^T, and the
-// sets' R_T add up to the joint secret S = sum_i S_i. To decrypt, for each set one present member publishes
-// c1 R_T plus flooding noise; adding those partial decryptions gives c1 S plus the noise, exactly as with all
-// trustees. Shamir sharing would need Lagrange coefficients, which over Z_q multiply the flooding noise far past
-// the decryption margin; additive pieces only add more noise terms, one per set.
+// For every set T of m - k + 1 trustees there is a key share of its own: its lowest-numbered member (the set's
+// dealer) generates an ordinary key pair (R_T, B_T = A R_T + E_T) and sends R_T to the other members. The election's
+// public key is the sum of the sets' public shares, B = sum_T B_T, so its secret is S = sum_T R_T. Any k trustees
+// hold a member of every set (each set has m - k + 1 members), so they can publish c1 R_T plus flooding noise for
+// every set, and the partials add up to c1 S plus the noise, as with all trustees. Fewer than k trustees miss at
+// least one set entirely, and that set's R_T stays hidden behind its public share B_T (LWE).
 //
-// The pieces must reach each trustee over an authenticated, encrypted channel (for example ML-KEM with AES-GCM),
-// which this module does not provide. Random pieces travel as 32-byte seeds; only one piece per dealer is sent in
-// full. The number of sets is C(m, k - 1), so the scheme suits small trustee groups (5-of-7 has 21 sets).
+// Because every piece is an ordinary short key share with a public half:
+// - a trustee checks each piece it receives against B_T (B_T - A R_T must be small) and so can name a dealer who
+//   sends a wrong piece;
+// - the publisher of a set's partial decryption proves it correct against B_T (stark.ts, provePartialDecryption),
+//   exactly as a trustee does in an election where everyone decrypts.
+// An earlier version split each trustee's share into uniform additive pieces; uniform pieces have no short public
+// half, so neither check was possible (spec, section 15).
+//
+// The pieces must reach each member over an authenticated, encrypted channel (for example ML-KEM with AES-GCM),
+// which this module does not provide. The number of sets is C(m, k - 1), so the scheme suits small trustee groups.
 import { pack, unpack } from "./container.js";
-import { expandRow, fromBytes, mod, randomBytes, sampleFlood, toBytes } from "./math.js";
-import * as lwe from "./lwe.js";
-import { getScheme, HybridScheme, LweScheme, type BallotScheme } from "./scheme.js";
+import { getScheme } from "./scheme.js";
 
 /** Most trustees: the sets are bit masks, and C(m, k - 1) pieces must stay manageable. */
 export const MAX_TRUSTEES = 16;
@@ -61,173 +65,116 @@ export function assignSets(m: number, k: number, present: readonly number[]): Ma
   return out;
 }
 
-// ---------------------------------------------------------------- one LWE part
-
-function lweSecretToZq(p: lwe.LweParams, secret: Uint8Array) {
-  const share = lwe.decodeSecretShare(secret);
-  return { slots: share.slots, values: Array.from(share.s, (v) => mod(BigInt(v), p.q)) };
-}
-
-function expandPiece(p: lwe.LweParams, seed: Uint8Array, slots: number): bigint[] {
-  const out: bigint[] = new Array(p.n * slots);
-  for (let l = 0; l < slots; l++) {
-    const row = expandRow(seed, l, p.n, p.q);
-    for (let j = 0; j < p.n; j++) out[j * slots + l] = row[j];
-  }
-  return out;
-}
-
-/** Splits one LWE secret share into pieces per set: random pieces as seeds (tag 0), the last one in full (tag 1). */
-function dealLwe(p: lwe.LweParams, secret: Uint8Array, sets: readonly number[]): Map<number, Uint8Array> {
-  const { slots, values } = lweSecretToZq(p, secret);
-  const rest = values.slice();
-  const out = new Map<number, Uint8Array>();
-  sets.forEach((mask, idx) => {
-    if (idx < sets.length - 1) {
-      const seed = randomBytes(32);
-      const piece = expandPiece(p, seed, slots);
-      for (let i = 0; i < rest.length; i++) rest[i] = mod(rest[i] - piece[i], p.q);
-      out.set(mask, pack([new Uint8Array([0]), u32(slots), seed]));
-    } else {
-      out.set(mask, pack([new Uint8Array([1]), u32(slots), toBytes(rest, p.q)]));
-    }
-  });
-  return out;
-}
-
-function pieceValues(p: lwe.LweParams, piece: Uint8Array): { slots: number; values: bigint[] } {
-  const [tag, slotsB, body] = unpack(piece);
-  const slots = readU32(slotsB);
-  if (slots < 1 || slots > 1 << 16) throw new Error("bad piece");
-  if (tag[0] === 0) {
-    if (body.length !== 32) throw new Error("bad piece seed");
-    return { slots, values: expandPiece(p, body, slots) };
-  }
-  if (tag[0] === 1) return { slots, values: fromBytes(body, p.n * slots, p.q) };
-  throw new Error("bad piece tag");
-}
-
-function sumLwe(p: lwe.LweParams, pieces: readonly Uint8Array[]): Uint8Array {
-  let slots = 0;
-  let acc: bigint[] | null = null;
-  for (const piece of pieces) {
-    const v = pieceValues(p, piece);
-    if (acc === null) {
-      slots = v.slots;
-      acc = v.values;
-    } else {
-      if (v.slots !== slots) throw new Error("pieces disagree on the number of candidates");
-      for (let i = 0; i < acc.length; i++) acc[i] = mod(acc[i] + v.values[i], p.q);
-    }
-  }
-  if (!acc) throw new Error("no pieces");
-  return pack([u32(slots), toBytes(acc, p.q)]);
-}
-
-/** c1 R_T plus flooding noise, in the same format as an ordinary partial decryption. */
-function partialLwe(p: lwe.LweParams, summed: Uint8Array, encryptedSum: Uint8Array): Uint8Array {
-  const [slotsB, body] = unpack(summed);
-  const slots = readU32(slotsB);
-  const r = fromBytes(body, p.n * slots, p.q);
-  const ct = lwe.decodeCiphertext(p, encryptedSum);
-  if (ct.c2.length !== slots) throw new Error("the sum and the share disagree on the number of candidates");
-  const flood = sampleFlood(slots, p.floodBits);
-  const out: bigint[] = [];
-  for (let l = 0; l < slots; l++) {
-    let acc = flood[l];
-    for (let j = 0; j < p.n; j++) acc += ct.c1[j] * r[j * slots + l];
-    out.push(mod(acc, p.q));
-  }
-  return lwe.encodePartial(p, out);
-}
-
-// ---------------------------------------------------------------- any scheme
-
-function deal(scheme: BallotScheme, secret: Uint8Array, sets: readonly number[]): Map<number, Uint8Array> {
-  if (scheme instanceof LweScheme) return dealLwe(scheme.params, secret, sets);
-  if (scheme instanceof HybridScheme) {
-    const [sa, sb] = unpack(secret);
-    const a = deal(scheme.first, sa, sets);
-    const b = deal(scheme.second, sb, sets);
-    return new Map(sets.map((mask) => [mask, pack([a.get(mask)!, b.get(mask)!])]));
-  }
-  throw new Error(`${scheme.id} has no threshold sharing`);
-}
-
-function sumPieces(scheme: BallotScheme, pieces: readonly Uint8Array[]): Uint8Array {
-  if (scheme instanceof LweScheme) return sumLwe(scheme.params, pieces);
-  if (scheme instanceof HybridScheme) {
-    const split = pieces.map(unpack);
-    return pack([sumPieces(scheme.first, split.map((s) => s[0])), sumPieces(scheme.second, split.map((s) => s[1]))]);
-  }
-  throw new Error(`${scheme.id} has no threshold sharing`);
-}
-
-function partial(scheme: BallotScheme, summed: Uint8Array, encryptedSum: Uint8Array): Uint8Array {
-  if (scheme instanceof LweScheme) return partialLwe(scheme.params, summed, encryptedSum);
-  if (scheme instanceof HybridScheme) {
-    const [ra, rb] = unpack(summed);
-    const [ca, cb] = unpack(encryptedSum);
-    return pack([partial(scheme.first, ra, ca), partial(scheme.second, rb, cb)]);
-  }
-  throw new Error(`${scheme.id} has no threshold sharing`);
+/** The dealer of a set: its lowest-numbered member. */
+export function setDealer(mask: number): number {
+  for (let i = 0; i < MAX_TRUSTEES; i++) if (mask & (1 << i)) return i;
+  throw new Error("empty set");
 }
 
 // ---------------------------------------------------------------- the trustees' steps
 
-/**
- * Step 1, by every trustee (the dealer) after key generation: splits its secret share into one bundle per trustee.
- * `bundles[j]` must reach trustee j privately; it holds the pieces for the sets that contain j.
- */
-export function dealThresholdShare(schemeId: string, secret: Uint8Array, m: number, k: number): Uint8Array[] {
-  const scheme = getScheme(schemeId);
-  const sets = thresholdSets(m, k);
-  const pieces = deal(scheme, secret, sets);
-  return Array.from({ length: m }, (_, j) =>
-    pack([utf8("UVTD1"), u32(m), u32(k), ...sets.filter((mask) => mask & (1 << j)).map((mask) => pack([u32(mask), pieces.get(mask)!]))]),
-  );
+export interface SetKeys {
+  /** The public share B_T of each set this trustee deals, to be published (the election key adds them up). */
+  publicShares: Map<number, Uint8Array>;
+  /** bundles[i] must reach trustee i privately: the secret shares R_T of the sets this trustee deals that contain i. */
+  bundles: Uint8Array[];
 }
 
 /**
- * Step 2, by trustee j once it has the bundle from every dealer (its own included): adds up the pieces per set.
- * The result is trustee j's threshold share; it replaces the original secret share, which should then be destroyed.
+ * Step 1, by trustee j before the election: generates the key share of every set it deals (the sets whose
+ * lowest-numbered member is j). `setup` is the election's public setup (for LWE over the CRS, the CRS seed).
  */
-export function combineThresholdBundles(schemeId: string, j: number, bundles: readonly Uint8Array[]): Uint8Array {
+export function dealSetKeys(schemeId: string, setup: Uint8Array, slots: number, m: number, k: number, j: number): SetKeys {
+  const scheme = getScheme(schemeId);
+  const dealt = thresholdSets(m, k).filter((mask) => setDealer(mask) === j);
+  const publicShares = new Map<number, Uint8Array>();
+  const secrets = new Map<number, Uint8Array>();
+  for (const mask of dealt) {
+    const key = scheme.keygenShare(setup, slots);
+    publicShares.set(mask, key.public);
+    secrets.set(mask, key.secret);
+  }
+  const bundles = Array.from({ length: m }, (_, i) =>
+    pack([utf8("UVTD2"), u32(m), u32(k), u32(j), ...dealt.filter((mask) => mask & (1 << i)).map((mask) => pack([u32(mask), secrets.get(mask)!]))]),
+  );
+  return { publicShares, bundles };
+}
+
+/** The election's public key: the sum of every set's public share, in the order of the sets. */
+export function thresholdPublicKey(schemeId: string, m: number, k: number, publicShares: ReadonlyMap<number, Uint8Array>): Uint8Array {
+  const sets = thresholdSets(m, k);
+  const missing = sets.filter((mask) => !publicShares.has(mask));
+  if (missing.length) throw new Error(`no public share for sets ${missing.join(", ")}`);
+  return getScheme(schemeId).combinePublicShares(sets.map((mask) => publicShares.get(mask)!));
+}
+
+/** Thrown when a dealer sent a key share that does not match the public share it published. */
+export class BadDealerError extends Error {
+  constructor(readonly dealer: number, readonly mask: number, reason: string) {
+    super(`trustee ${dealer} sent a key share for set ${mask} that ${reason}`);
+  }
+}
+
+/**
+ * Step 2, by trustee j once it has a bundle from every dealer of a set that contains j: checks every key share
+ * against the published public shares and keeps them. Throws BadDealerError naming the dealer of a share that
+ * does not match, which the trustee can show to the others.
+ */
+export function combineThresholdBundles(schemeId: string, j: number, bundles: readonly Uint8Array[], publicShares: ReadonlyMap<number, Uint8Array>): Uint8Array {
   const scheme = getScheme(schemeId);
   let m = 0;
   let k = 0;
-  const bySet = new Map<number, Uint8Array[]>();
+  const got = new Map<number, Uint8Array>();
   for (const bundle of bundles) {
-    const [magic, mB, kB, ...entries] = unpack(bundle);
-    if (fromUtf8(magic) !== "UVTD1") throw new Error("not a threshold bundle");
+    const [magic, mB, kB, dB, ...entries] = unpack(bundle);
+    if (fromUtf8(magic) !== "UVTD2") throw new Error("not a threshold bundle (UVTD2)");
     const bm = readU32(mB);
     const bk = readU32(kB);
+    const dealer = readU32(dB);
     if (m === 0) {
       m = bm;
       k = bk;
     } else if (bm !== m || bk !== k) throw new Error("bundles disagree on m or k");
     for (const entry of entries) {
-      const [maskB, piece] = unpack(entry);
+      const [maskB, secret] = unpack(entry);
       const mask = readU32(maskB);
-      if (!(mask & (1 << j))) throw new Error("a bundle holds a piece for a set this trustee is not in");
-      bySet.set(mask, [...(bySet.get(mask) ?? []), piece]);
+      if (!(mask & (1 << j))) throw new Error("a bundle holds a key share for a set this trustee is not in");
+      if (setDealer(mask) !== dealer) throw new BadDealerError(dealer, mask, "it does not deal");
+      const pub = publicShares.get(mask);
+      if (!pub) throw new Error(`no public share for set ${mask}`);
+      const bad = scheme.checkKeyShare(secret, pub);
+      if (bad) throw new BadDealerError(dealer, mask, `does not fit its public share: ${bad}`);
+      got.set(mask, secret.slice());
     }
   }
-  if (bundles.length !== m) throw new Error(`need a bundle from each of the ${m} dealers`);
+  if (m === 0) throw new Error("no bundles");
   const mine = thresholdSets(m, k).filter((mask) => mask & (1 << j));
-  const parts = mine.map((mask) => {
-    const pieces = bySet.get(mask) ?? [];
-    if (pieces.length !== m) throw new Error(`set ${mask} is missing pieces`);
-    return pack([u32(mask), sumPieces(scheme, pieces)]);
-  });
-  return pack([utf8("UVTS1"), u32(m), u32(k), u32(j), ...parts]);
+  const missing = mine.filter((mask) => !got.has(mask));
+  if (missing.length) throw new Error(`no key share for sets ${missing.join(", ")}`);
+  return pack([utf8("UVTS2"), u32(m), u32(k), u32(j), ...mine.map((mask) => pack([u32(mask), got.get(mask)!]))]);
+}
+
+function parseShare(share: Uint8Array) {
+  const [magic, mB, kB, jB, ...parts] = unpack(share);
+  if (fromUtf8(magic) !== "UVTS2") throw new Error("not a threshold share (UVTS2)");
+  const sets = new Map(parts.map((p) => {
+    const [maskB, secret] = unpack(p);
+    return [readU32(maskB), secret] as const;
+  }));
+  return { m: readU32(mB), k: readU32(kB), index: readU32(jB), sets };
 }
 
 /** The sets a threshold share can decrypt for. */
 export function thresholdShareSets(share: Uint8Array): { m: number; k: number; index: number; sets: number[] } {
-  const [magic, mB, kB, jB, ...parts] = unpack(share);
-  if (fromUtf8(magic) !== "UVTS1") throw new Error("not a threshold share");
-  return { m: readU32(mB), k: readU32(kB), index: readU32(jB), sets: parts.map((p) => readU32(unpack(p)[0])) };
+  const s = parseShare(share);
+  return { m: s.m, k: s.k, index: s.index, sets: [...s.sets.keys()] };
+}
+
+/** The secret key share of one set, for example to prove a partial decryption (provePartialDecryption). */
+export function thresholdSetSecret(share: Uint8Array, mask: number): Uint8Array {
+  const secret = parseShare(share).sets.get(mask);
+  if (!secret) throw new Error(`this trustee is not in set ${mask}`);
+  return secret;
 }
 
 /**
@@ -236,13 +183,7 @@ export function thresholdShareSets(share: Uint8Array): { m: number; k: number; i
  * would let the two be averaged.
  */
 export function thresholdPartialDecrypt(schemeId: string, share: Uint8Array, mask: number, encryptedSum: Uint8Array): Uint8Array {
-  const scheme = getScheme(schemeId);
-  const [, , , , ...parts] = unpack(share);
-  for (const part of parts) {
-    const [maskB, summed] = unpack(part);
-    if (readU32(maskB) === mask) return partial(scheme, summed, encryptedSum);
-  }
-  throw new Error(`this trustee is not in set ${mask}`);
+  return getScheme(schemeId).partialDecrypt(thresholdSetSecret(share, mask), encryptedSum);
 }
 
 const utf8 = (s: string) => new TextEncoder().encode(s);

@@ -44,7 +44,7 @@ export function sampleCbd(count: number, eta: number): Int32Array {
 }
 
 /**
- * Noise for flooding partial decryptions: a rounded Gaussian with sigma = 2^(boundBits - 3), cut at |f| <= 2^boundBits
+ * Noise for flooding partial decryptions: a rounded Gaussian with sigma = 2^(boundBits - 3), cut at |f| < 2^boundBits
  * (eight sigma, so the cut changes the distribution by less than 2^-49 per value). A Gaussian, not a uniform
  * distribution, because the Rényi-divergence argument for the protocol's small flooding margin is stated for
  * Gaussian flooding (docs/encrypted-ballot-spec.md, section 13.5).
@@ -73,7 +73,7 @@ export function sampleFlood(count: number, boundBits: number): bigint[] {
       low %= 1n << shift;
       f = (BigInt(Math.round(z * 2 ** 30)) << shift) + low - (1n << (shift - 1n));
     }
-    if (f <= bound && f >= -bound) out.push(f);
+    if (f < bound && f > -bound) out.push(f); // strict: a proof of correct decryption bounds |f| by 2^boundBits - 1
   }
   return out;
 }
