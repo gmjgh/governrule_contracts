@@ -119,6 +119,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => bool) public keySharesRegistered;
     /// True when the election's verifier checks partial decryptions: only proven ones are then accepted.
     mapping(uint256 electionId => bool) public partialProofsRequired;
+    /// The private channel for key shares (channel.ts in the pqballot package): each trustee's ML-KEM-768 encapsulation
+    /// key for this election (hash), and each sealed bundle a dealer posted to a recipient (hash).
+    mapping(uint256 electionId => mapping(address trustee => bytes32)) public channelKeyHashOf;
+    mapping(uint256 electionId => mapping(address dealer => mapping(uint256 recipient => bytes32))) public keyBundleHashOf;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -135,6 +139,9 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// result by up to s * 2^40. With each trustee in at most 6 sets that stays well under the margin of 2^43, and a
     /// result whose noise exceeds 2^42 is refused by the tally (spec, section 15). C(m - 1, k - 1) sets hold a trustee.
     uint256 public constant MAX_SETS_PER_TRUSTEE = 6;
+    /// ML-KEM-768 encapsulation keys are 1184 bytes; a sealed bundle holds at most 6 key shares.
+    uint256 public constant CHANNEL_KEY_BYTES = 1184;
+    uint256 public constant MAX_BUNDLE_BYTES = 1 << 20;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -168,6 +175,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     event BallotProof(uint256 indexed electionId, address indexed voter, bytes32 ballotHash, bytes proof);
     event PublicKeyConfirmed(uint256 indexed electionId, address indexed trustee);
     event EncryptedSumCommitted(uint256 indexed electionId, address indexed trustee, bytes32 sumHash);
+    event ChannelKeyRegistered(uint256 indexed electionId, address indexed trustee, bytes encapsulationKey);
+    /// @dev The sealed bundle is only in this event; the recipient reads it from the log and knows the dealer by
+    /// the account that posted it.
+    event KeyBundlePosted(uint256 indexed electionId, address indexed dealer, uint256 indexed recipient, bytes sealedBundle);
     event KeySharesRegistered(uint256 indexed electionId, uint256[] keyIds, bytes32[] hashes);
     /// @dev The key share's public half travels with the proof, so the tally can check it against the registered hash.
     event PartialDecryptionProof(
@@ -306,6 +317,37 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         keyConfirmedBy[electionId][trustee] = true;
         keyConfirmations[electionId] += 1;
         emit PublicKeyConfirmed(electionId, trustee);
+    }
+
+    /// @notice A trustee's ML-KEM-768 encapsulation key for this election, to which the other trustees seal the key
+    /// shares they deal it. Once per trustee, before any key is confirmed.
+    function registerChannelKey(uint256 electionId, bytes calldata encapsulationKey) external {
+        address trustee = _msgSender();
+        _requireSetup(electionId, trustee);
+        if (encapsulationKey.length != CHANNEL_KEY_BYTES) revert InvalidConfig();
+        if (channelKeyHashOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
+        channelKeyHashOf[electionId][trustee] = keccak256(encapsulationKey);
+        emit ChannelKeyRegistered(electionId, trustee, encapsulationKey);
+    }
+
+    /// @notice A dealer posts a sealed bundle of key shares for the trustee at `recipient` (its index), once per
+    /// recipient, before any key is confirmed. The recipient must have registered a channel key.
+    function postKeyBundle(uint256 electionId, uint256 recipient, bytes calldata sealedBundle) external {
+        address dealer = _msgSender();
+        _requireSetup(electionId, dealer);
+        address[] storage t = _trustees[electionId];
+        if (recipient >= t.length || t[recipient] == dealer) revert InvalidConfig();
+        if (channelKeyHashOf[electionId][t[recipient]] == bytes32(0)) revert KeySharesMissing();
+        if (sealedBundle.length == 0 || sealedBundle.length > MAX_BUNDLE_BYTES) revert InvalidConfig();
+        if (keyBundleHashOf[electionId][dealer][recipient] != bytes32(0)) revert AlreadyPublished();
+        keyBundleHashOf[electionId][dealer][recipient] = keccak256(sealedBundle);
+        emit KeyBundlePosted(electionId, dealer, recipient, sealedBundle);
+    }
+
+    function _requireSetup(uint256 electionId, address trustee) internal view {
+        if (_elections[electionId].status != Status.Active) revert NotActive();
+        if (!isTrustee[electionId][trustee]) revert NotTrustee();
+        if (keyConfirmations[electionId] != 0) revert WrongPhase();
     }
 
     /// @notice Registers the hash of every key share's public half, once, before any trustee confirms the key: for

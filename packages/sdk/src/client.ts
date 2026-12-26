@@ -492,7 +492,7 @@ export class UniversitasClient {
     return { total: count, items: await Promise.all(ids.map((i) => this.encryptedElection(i))) };
   }
 
-  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "SetPartialDecryptionPublished" | "BallotProof" | "PartialDecryptionProof", electionId: bigint) {
+  private async encryptedLogs(eventName: "PublicKeyPublished" | "BallotCast" | "PartialDecryptionPublished" | "SetPartialDecryptionPublished" | "BallotProof" | "PartialDecryptionProof" | "ChannelKeyRegistered" | "KeyBundlePosted", electionId: bigint) {
     return (await this.publicClient.getContractEvents({
       address: this.deployment.encryptedElections,
       abi: EncryptedElectionAbi,
@@ -574,6 +574,44 @@ export class UniversitasClient {
     }
     const sum = pqEncryptedSum(e.scheme.name, counted.map((b) => ({ ballot: pqFromHex(b.ballot), weight: b.points })));
     return { scheme: e.scheme.name, sum: pqHex(sum), ballots: counted.length, castPoints: e.castPoints, proofsChecked, excluded, onChainVerifier: onChain };
+  }
+
+  /**
+   * The trustees' channel keys for an election (ML-KEM-768 encapsulation keys from the log, each checked against the
+   * hash the contract stored), by trustee address in lower case.
+   */
+  async encryptedElectionChannelKeys(electionId: bigint): Promise<Map<string, Hex>> {
+    const ee = this.deployment.encryptedElections;
+    const { keccak256 } = await import("viem");
+    const out = new Map<string, Hex>();
+    for (const l of await this.encryptedLogs("ChannelKeyRegistered", electionId)) {
+      const trustee = l.args.trustee as Address;
+      const key = l.args.encapsulationKey as Hex;
+      const stored = await this.read<Hex>(ee, EncryptedElectionAbi, "channelKeyHashOf", [electionId, trustee]);
+      if (stored === keccak256(key)) out.set(trustee.toLowerCase(), key);
+    }
+    return out;
+  }
+
+  /**
+   * The sealed key bundles posted to the trustee at `recipient` (its index), with the dealer's address and index.
+   * The dealer is the account that posted the bundle, so it is authenticated by the chain; open each bundle with
+   * openKeyBundle and the context { chainId, contract: encryptedElections, electionId, dealer, recipient }.
+   */
+  async encryptedElectionKeyBundles(electionId: bigint, recipient: number) {
+    const ee = this.deployment.encryptedElections;
+    const { keccak256 } = await import("viem");
+    const trustees = await this.read<Address[]>(ee, EncryptedElectionAbi, "trusteesOf", [electionId]);
+    const out: { dealer: Address; dealerIndex: number; sealed: Hex }[] = [];
+    for (const l of await this.encryptedLogs("KeyBundlePosted", electionId)) {
+      if (Number(l.args.recipient) !== recipient) continue;
+      const dealer = l.args.dealer as Address;
+      const sealed = l.args.sealedBundle as Hex;
+      const stored = await this.read<Hex>(ee, EncryptedElectionAbi, "keyBundleHashOf", [electionId, dealer, BigInt(recipient)]);
+      if (stored !== keccak256(sealed)) continue;
+      out.push({ dealer, dealerIndex: trustees.findIndex((t) => t.toLowerCase() === dealer.toLowerCase()), sealed });
+    }
+    return out;
   }
 
   /** Calldata, in order, that stores the election's public key on chain for its verifier (organiser or trustee). */

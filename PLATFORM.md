@@ -99,8 +99,11 @@ agrees; a disagreement marks the election as disputed. Then `publishPartialDecry
 With `threshold` k in the election's config, any k of the m trustees can decrypt. Every set of m - k + 1 trustees
 gets a key share of its own: each trustee runs `dealSetKeys` for the sets it is the lowest member of, publishes their
 public halves and sends one bundle privately to each member. The election key is `thresholdPublicKey` of all the sets'
-public halves. Each trustee runs `combineThresholdBundles`, which checks every key share it received against its
-public half and names a dealer who sent a wrong one (`BadDealerError`). After voting, k commitments to the sum are
+public halves. The bundles travel sealed through the chain: every trustee registers an ML-KEM-768 key
+(`newChannelKeys`, `registerChannelKey`), dealers post `sealKeyBundle` output with `postKeyBundle`, and recipients
+read theirs with `encryptedElectionKeyBundles` and open them with `openKeyBundle`. Each trustee runs
+`combineThresholdBundles`, which checks every key share it received against its public half and names a dealer who
+sent a wrong one (`BadDealerError`). After voting, k commitments to the sum are
 enough; for each set one present member publishes its partial decryption (`assignSets` says who), and k agreeing
 `submitResult` calls decide the election. A trustee may be in at most 6 sets (for example 2 of 7, 3 of 5 or 6 of 7).
 Details: docs/encrypted-ballot-spec.md, sections 14 and 15.
@@ -190,6 +193,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- Private weights, proofs for hybrid ballots, the private channel that carries trustees' key shares, and a
-  lattice-estimator check of the parameters; see docs/encrypted-ballot-spec.md, sections 13.6, 14.5 and 15.6.
+- Private weights, proofs for hybrid ballots, and a lattice-estimator check of the parameters; see
+  docs/encrypted-ballot-spec.md, sections 13.6 and 15.6.
 - Streaming chat replies and conversation history storage (history stays in the browser).

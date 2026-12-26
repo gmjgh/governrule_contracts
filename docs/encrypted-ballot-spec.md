@@ -467,8 +467,7 @@ member of T. Trustee j keeps, for each set it is in, `R_T = sum_i S_i^T`; then `
 - **Each piece is used once:** the contract accepts one partial per set (`setPartialHashOf`), so the single-use
   premise of the flooding argument (section 13.5) holds per set; a second partial with fresh noise could be
   averaged with the first.
-- **Transport:** random pieces travel as 32-byte seeds (expanded with SHAKE128), and only one piece per dealer in
-  full. The pieces must reach their holders over an authenticated, encrypted channel; that channel is not built.
+- **Transport:** the pieces travel sealed through the chain (section 16).
 
 ### 14.3 Contract rules
 
@@ -584,7 +583,33 @@ the trustee's computer, so 64 candidates would take about 5 minutes.
 
 - The 2^40 noise bound and the 6-sets rule rest on the Goldilocks margin; a lattice-estimator run should confirm the
   parameters together (sections 13.6 and 7).
-- Key shares travel to the members of a set over a channel that is not built (ML-KEM with AES-GCM is the plan).
+- Key shares travel to the members of a set through the chain, sealed with ML-KEM and AES-GCM: section 16.
 - A member who reveals its set's key share publicly breaks that set, as any trustee who leaks its share would.
 - Partial proofs for the hybrid scheme, as for its ballots.
+
+## 16. Private channel for trustees' key shares (December 2026)
+
+Code: `packages/pqballot/src/channel.ts` (`newChannelKeys`, `sealKeyBundle`, `openKeyBundle`); contract
+`EncryptedElection` (`registerChannelKey`, `postKeyBundle`); SDK `encryptedElectionChannelKeys`,
+`encryptedElectionKeyBundles`. Tests: `test/channel.test.ts`, the contract suite, and the API's 2-of-3 devnet
+elections, which now deal every key share through the chain.
+
+**Flow.** Before any trustee confirms the key, each trustee makes a fresh ML-KEM-768 key pair for the election and
+registers the 1,184-byte encapsulation key. Each dealer seals the bundle for every member of the sets it deals and
+posts it with `postKeyBundle` from its own account (once per recipient). Each recipient reads its bundles from the
+log, opens them, checks every key share against its public half (section 15.2) and destroys its decapsulation key.
+
+**Construction.** ML-KEM-768 (FIPS 203) gives a fresh 32-byte secret per bundle; HKDF-SHA256 with the KEM
+ciphertext as salt and the context as info gives the AES-256-GCM key; GCM encrypts the bundle with a random 12-byte
+nonce and the context as associated data. The context is the chain id, the contract, the election and the dealer's
+and recipient's indexes, so a bundle cannot be replayed to another trustee, election or deployment. ML-KEM's
+implicit rejection means a wrong key yields a wrong secret, which GCM then refuses.
+
+**Why on chain.** The log gives every trustee the same copy, keeps the record of who dealt what (needed to name a bad
+dealer), and authenticates the sender by its account. That signature is ECDSA and so not post-quantum, but it only
+has to resist forgery until the key is confirmed, days later; confidentiality, which has to last as long as ballot
+secrecy, rests on ML-KEM alone. A sealed bundle with six key shares at n = 4096 and 2 candidates is about 50 KiB.
+
+**Still open.** A trustee whose decapsulation key leaks later exposes the shares sealed to it; deleting it after
+the shares are checked limits that window, and the shares themselves are also destroyed once the result is final.
 

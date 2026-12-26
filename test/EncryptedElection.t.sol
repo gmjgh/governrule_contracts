@@ -392,6 +392,42 @@ contract EncryptedElectionTest is UniversityFixture {
         elections.publishPartialDecryption(id, "q");
     }
 
+    function test_trusteesExchangeSealedKeySharesBeforeConfirming() public {
+        uint256 id = _createOnly(schemeId);
+        bytes memory ek = new bytes(1184);
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.KeySharesMissing.selector); // t2 has no channel key yet
+        elections.postKeyBundle(id, 1, "sealed");
+        vm.prank(t2);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.registerChannelKey(id, new bytes(1000)); // not an ML-KEM-768 key
+        vm.prank(t2);
+        elections.registerChannelKey(id, ek);
+        vm.prank(t2);
+        vm.expectRevert(EncryptedElection.AlreadyPublished.selector);
+        elections.registerChannelKey(id, ek);
+        vm.prank(a1);
+        vm.expectRevert(EncryptedElection.NotTrustee.selector);
+        elections.registerChannelKey(id, ek);
+        vm.startPrank(t1);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.postKeyBundle(id, 0, "to myself");
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
+        elections.postKeyBundle(id, 3, "no such trustee");
+        vm.expectEmit(true, true, true, true, address(elections));
+        emit EncryptedElection.KeyBundlePosted(id, t1, 1, "sealed");
+        elections.postKeyBundle(id, 1, "sealed");
+        vm.expectRevert(EncryptedElection.AlreadyPublished.selector);
+        elections.postKeyBundle(id, 1, "again");
+        vm.stopPrank();
+        assertEq(elections.keyBundleHashOf(id, t1, 1), keccak256("sealed"));
+        // once a key is confirmed the setup is closed
+        _confirmKey(id, keccak256("joint public key"));
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.WrongPhase.selector);
+        elections.registerChannelKey(id, ek);
+    }
+
     function test_aTrusteeMayBeInAtMostSixSets() public {
         address[] memory seven = new address[](7);
         for (uint256 i = 0; i < 7; ++i) seven[i] = makeAddr(string(abi.encodePacked("trustee", i)));

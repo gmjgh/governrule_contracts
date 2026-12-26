@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { assignSets, castBallot, castProvenBallot, combineThresholdBundles, dealSetKeys, getScheme, hex, fromHex, initStark, provePartialDecryption, thresholdPartialDecrypt, thresholdPublicKey, thresholdSetSecret, thresholdSets } from "@universitas/pqballot";
+import { assignSets, bundleHasShares, castBallot, castProvenBallot, combineThresholdBundles, dealSetKeys, getScheme, hex, fromHex, initStark, newChannelKeys, openKeyBundle, provePartialDecryption, sealKeyBundle, thresholdPartialDecrypt, thresholdPublicKey, thresholdSetSecret, thresholdSets } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -62,12 +62,12 @@ suite("post-quantum encrypted election on devnet", () => {
     const setup = scheme.newSetup();
     const m = TRUSTEE_KEYS.length;
     const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 2));
-    // k of m: each set of m - k + 1 trustees gets a key share of its own, dealt by its lowest member to the others
-    // (over a private channel in real use); every member checks its key shares against their public halves
+    // k of m: each set of m - k + 1 trustees gets a key share of its own, dealt by its lowest member (below, the
+    // shares travel sealed through the chain); every member checks its key shares against their public halves
     const dealt = k ? TRUSTEE_KEYS.map((_, j) => dealSetKeys(SCHEME, setup, 2, m, k, j)) : [];
     const setShares = new Map(dealt.flatMap((d) => [...d.publicShares]));
     const publicKey = k ? thresholdPublicKey(SCHEME, m, k, setShares) : scheme.combinePublicShares(shares.map((s) => s.public));
-    const thresholdShares = k ? TRUSTEE_KEYS.map((_, j) => combineThresholdBundles(SCHEME, j, dealt.map((d) => d.bundles[j]), setShares)) : [];
+    const thresholdShares: Uint8Array[] = [];
     // the public half of each key share, by trustee index (all decrypt) or by set (k of m)
     const keyIds = k ? thresholdSets(m, k) : TRUSTEE_KEYS.map((_, i) => i);
     const keyShareOf = (id: number) => (k ? setShares.get(id)! : shares[id].public);
@@ -95,6 +95,27 @@ suite("post-quantum encrypted election on devnet", () => {
     const list = await get("/encrypted-elections");
     const id = Number(list.items[0].id);
     await send(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
+    if (k) {
+      // the private channel: each trustee registers an ML-KEM-768 key, each dealer posts its bundles sealed to the
+      // recipients, and each recipient reads its bundles from the chain and opens them
+      const channel = TRUSTEE_KEYS.map(() => newChannelKeys());
+      for (let i = 0; i < m; i++) await send(TRUSTEE_KEYS[i], "registerChannelKey", [BigInt(id), hex(channel[i].encapsulationKey)]);
+      const ctx = (dealer: number, recipient: number) => ({ chainId: 31337n, contract: deployment.encryptedElections, electionId: BigInt(id), dealer, recipient });
+      const client = new UniversitasClient({ rpcUrl: rpc!, deployment: deployment as unknown as Deployment });
+      const keys = await client.encryptedElectionChannelKeys(BigInt(id));
+      for (let j = 0; j < m; j++) {
+        for (let i = 0; i < m; i++) {
+          if (i === j || !bundleHasShares(dealt[j].bundles[i])) continue;
+          const ek = fromHex(keys.get(trustees[i].toLowerCase())!);
+          await send(TRUSTEE_KEYS[j], "postKeyBundle", [BigInt(id), BigInt(i), hex(sealKeyBundle(ek, dealt[j].bundles[i], ctx(j, i)))]);
+        }
+      }
+      for (let i = 0; i < m; i++) {
+        const posted = await client.encryptedElectionKeyBundles(BigInt(id), i);
+        const received = posted.map((p) => openKeyBundle(channel[i].decapsulationKey, fromHex(p.sealed), ctx(p.dealerIndex, i)));
+        thresholdShares.push(combineThresholdBundles(SCHEME, i, [dealt[i].bundles[i], ...received], setShares));
+      }
+    }
     // the organiser registers the key shares the partial decryptions will be proven against, before any confirmation
     await send(ADMIN, "registerKeyShares", [BigInt(id), keyIds.map(BigInt), keyIds.map((i) => keccak256(keyShareOf(i)))]);
     // every trustee checks that the key is the one built from all trustees' shares; voting waits for all of them
