@@ -20,7 +20,7 @@ const sig = z.string().regex(/^0x[0-9a-fA-F]+$/);
 
 export function createApp(config: Config, overrides: { sendEmail?: (to: string, link: string) => Promise<void> } = {}) {
   const client = new UniversitasClient({ rpcUrl: config.RPC_URL, deployment: config.deployment });
-  const relayer = config.RELAYER_PRIVATE_KEY ? new Relayer(client, config.RELAYER_PRIVATE_KEY as Hex, config.RPC_URL) : null;
+  const relayer = config.RELAYER_PRIVATE_KEY ? new Relayer(client, config.RELAYER_PRIVATE_KEY as Hex, config.RPC_URL, config.RELAYER_FEES === "free") : null;
   const app = new Hono();
   const auth = config.AUTH_SECRET ? new Auth(authConfig(config, overrides.sendEmail), client, config.RPC_URL) : null;
 

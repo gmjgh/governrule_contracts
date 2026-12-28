@@ -8,6 +8,11 @@ const Env = z.object({
   DEPLOYMENT_FILE: z.string().default("../../deployments/31337.json"),
   /** Key of the relayer account. On Universitas it should be listed in GasExemptionRegistry so relaying is free. */
   RELAYER_PRIVATE_KEY: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
+  /**
+   * "free": the relayer sends with a zero gas price, which Universitas accepts only from gas-exempt accounts within
+   * their quota (the relayer then needs no uCredit); "auto": the node's suggested fees, for any other chain.
+   */
+  RELAYER_FEES: z.enum(["auto", "free"]).default("auto"),
   /** Comma-separated keys for server-to-server calls. A caller with a key may relay for any signer. */
   API_KEYS: z.string().default(""),
   /**

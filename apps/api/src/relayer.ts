@@ -19,7 +19,8 @@ export interface ForwardRequest {
 export class Relayer {
   private readonly wallet;
 
-  constructor(private readonly client: UniversitasClient, privateKey: Hex, rpcUrl: string) {
+  /** @param free send with a zero gas price: on Universitas, only for a gas-exempt relayer within its quota */
+  constructor(private readonly client: UniversitasClient, privateKey: Hex, rpcUrl: string, private readonly free = false) {
     this.wallet = createWalletClient({
       account: privateKeyToAccount(privateKey),
       chain: universitasChain(client.deployment.chainId, rpcUrl),
@@ -82,7 +83,8 @@ export class Relayer {
   }
 
   private async send(request: unknown) {
-    const hash = await this.wallet.writeContract(request as never);
+    const fees = this.free ? { maxFeePerGas: 0n, maxPriorityFeePerGas: 0n } : {};
+    const hash = await this.wallet.writeContract({ ...(request as object), ...fees } as never);
     const receipt = await this.client.publicClient.waitForTransactionReceipt({ hash });
     return { transactionHash: hash, blockNumber: receipt.blockNumber, status: receipt.status };
   }
