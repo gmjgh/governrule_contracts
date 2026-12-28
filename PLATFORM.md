@@ -111,7 +111,7 @@ the evidence. Either way the setup ends, because the seed opens every share sent
 keep their channel seed (`newChannelKeys().seed`) until they confirm the key. After voting, k commitments to the sum are
 enough; for each set one present member publishes its partial decryption (`assignSets` says who), and k agreeing
 `submitResult` calls decide the election. A trustee may be in at most 6 sets (for example 2 of 7, 3 of 5 or 6 of 7).
-Details: docs/encrypted-ballot-spec.md, sections 14 to 17.
+Details: docs/encrypted-ballot-spec.md, sections 14 to 18; measurements on four validators: docs/network-benchmark.md.
 
 **Proven partial decryptions.** Before any trustee confirms the key, the organiser calls `registerKeyShares` with the
 hash of every key share's public half (one per trustee when all decrypt, one per set with k of m). After voting each

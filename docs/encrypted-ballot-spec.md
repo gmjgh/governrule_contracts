@@ -669,3 +669,12 @@ not by much.
 and sets up again. A public share that does not decode is refused rather than blamed on its dealer, because the
 organiser registers the hashes.
 
+## 18. Measured on four validators (December 2026)
+
+On the 4-validator Universitas network (docs/network-benchmark.md), a proven ballot at n = 4096 with 2 candidates took
+7 to 9 s to prove, about 5 s from relaying to inclusion and about 19.8 million gas; a proven partial decryption took
+about 15 s to prove and 25.7 million gas. The pool's transaction size limit has to be raised from Besu's 128 KiB
+(`--tx-pool-max-tx-bytes=4194304`), or no proof reaches the precompiles. Two proven ballots fit a relayer's default
+60 million gas block quota, so a large election needs a quota raised by decision for its duration, and each voter's
+ballot and proof are about 333 KB of calldata that every validator stores.
+
