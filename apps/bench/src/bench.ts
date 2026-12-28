@@ -94,12 +94,16 @@ async function main() {
   console.log(`proposal ${proposalId} open`);
   // 3. Voters sign off-chain (measured separately), relayer submits
   const t0 = performance.now();
-  const sigs = await Promise.all(
-    accounts.map(async (a) => {
-      const td = await client.ballotTypedData(proposalId, 1, a.address, "");
-      return { voter: a.address, signature: await a.signTypedData(td as never) };
-    }),
-  );
+  // in batches: each typed-data lookup is a few RPC reads, and a thousand at once can exhaust a node's connections
+  const sigs: { voter: Hex; signature: Hex }[] = [];
+  for (let i = 0; i < accounts.length; i += batch) {
+    sigs.push(...(await Promise.all(
+      accounts.slice(i, i + batch).map(async (a) => {
+        const td = await client.ballotTypedData(proposalId, 1, a.address, "");
+        return { voter: a.address as Hex, signature: await a.signTypedData(td as never) };
+      }),
+    )));
+  }
   const tSigned = performance.now();
   // one dry run first, so a vote the contract would refuse stops the benchmark with its reason
   await pc.simulateContract({ account: relayer.account, address: deployment.hierarchyVoting, abi: HierarchyVotingAbi, functionName: "castVoteBySig", args: [proposalId, 1, sigs[0].voter, "", sigs[0].signature] });
