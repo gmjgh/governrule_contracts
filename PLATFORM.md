@@ -103,10 +103,15 @@ public halves. The bundles travel sealed through the chain: every trustee regist
 (`newChannelKeys`, `registerChannelKey`), dealers post `sealKeyBundle` output with `postKeyBundle`, and recipients
 read theirs with `encryptedElectionKeyBundles` and open them with `openKeyBundle`. Each trustee runs
 `combineThresholdBundles`, which checks every key share it received against its public half and names a dealer who
-sent a wrong one (`BadDealerError`). After voting, k commitments to the sum are
+sent a wrong one (`BadDealerError`). The trustee can prove that to everyone: `complainAboutDealerCalldata` builds a
+call to `TrusteeComplaints.complainAboutDealer`, which reveals its channel seed so anyone can open the dealer's bundle
+and check it. On Universitas the precompile at 0xBA13 judges it and the election fails naming the dealer, or the
+complainer if the dealing was right; elsewhere it fails as disputed and `dealingComplaints` names the trustee from
+the evidence. Either way the setup ends, because the seed opens every share sent to the complainer, so trustees
+keep their channel seed (`newChannelKeys().seed`) until they confirm the key. After voting, k commitments to the sum are
 enough; for each set one present member publishes its partial decryption (`assignSets` says who), and k agreeing
 `submitResult` calls decide the election. A trustee may be in at most 6 sets (for example 2 of 7, 3 of 5 or 6 of 7).
-Details: docs/encrypted-ballot-spec.md, sections 14 and 15.
+Details: docs/encrypted-ballot-spec.md, sections 14 to 17.
 
 **Proven partial decryptions.** Before any trustee confirms the key, the organiser calls `registerKeyShares` with the
 hash of every key share's public half (one per trustee when all decrypt, one per set with k of m). After voting each

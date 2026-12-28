@@ -13,3 +13,4 @@ export { HistoryIndexAbi } from "./HistoryIndex.js";
 export { UCreditTreasuryAbi } from "./UCreditTreasury.js";
 export { CryptoSchemeRegistryAbi } from "./CryptoSchemeRegistry.js";
 export { EncryptedElectionAbi } from "./EncryptedElection.js";
+export { TrusteeComplaintsAbi } from "./TrusteeComplaints.js";

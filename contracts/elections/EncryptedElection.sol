@@ -29,6 +29,8 @@ import {IPartialVerifier} from "../crypto/IPartialVerifier.sol";
 /// Prototype limit: the voter's weight is public (taken from the snapshot, not hidden inside the ballot).
 contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, HistoryWriter {
     bytes32 public constant ORGANISER_ROLE = keccak256("ORGANISER_ROLE");
+    /// @notice Held by TrusteeComplaints, which ends an election's setup after a complaint about a dealer.
+    bytes32 public constant COMPLAINTS_ROLE = keccak256("COMPLAINTS_ROLE");
     uint256 public constant BPS = 10_000;
 
     enum Status {
@@ -45,7 +47,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         LowTurnout,
         Tie,
         DecryptionTimeout,
-        NoVotes
+        NoVotes,
+        BadDealer, // a dealer sent a wrong key share (TrusteeComplaints)
+        FalseComplaint, // a trustee complained about a dealing that was right
+        DealingDisputed // a complaint the chain could not judge; anyone judges its evidence off chain
     }
 
     struct Config {
@@ -123,6 +128,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// key for this election (hash), and each sealed bundle a dealer posted to a recipient (hash).
     mapping(uint256 electionId => mapping(address trustee => bytes32)) public channelKeyHashOf;
     mapping(uint256 electionId => mapping(address dealer => mapping(uint256 recipient => bytes32))) public keyBundleHashOf;
+    /// @notice The trustee a complaint found at fault (zero when the chain could not judge it).
+    mapping(uint256 electionId => address) public faultyTrusteeOf;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -615,6 +622,20 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (e.resultsSubmitted == thresholdOf[electionId]) _decide(electionId, e, totals);
     }
 
+    /// @notice Ends an election during its setup after a complaint about a dealer (TrusteeComplaints). A complaint
+    /// reveals the complainer's channel seed, and with it every key share sent to the complainer, so the election
+    /// cannot go on whatever the verdict; the organisation sets up a new one without the trustee at fault.
+    function failSetup(uint256 electionId, address faulty, FailReason reason) external onlyRole(COMPLAINTS_ROLE) {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active) revert NotActive();
+        if (keyConfirmations[electionId] == _trustees[electionId].length) revert WrongPhase();
+        if (reason < FailReason.BadDealer) revert InvalidConfig();
+        e.status = Status.Failed;
+        e.failReason = reason;
+        faultyTrusteeOf[electionId] = faulty;
+        emit ElectionFailed(electionId, reason, new uint256[](0));
+    }
+
     /// @notice Anyone may close an election whose trustees did not finish decrypting in time.
     function failDecryptionTimeout(uint256 electionId) external {
         Election storage e = _elections[electionId];
@@ -697,6 +718,10 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         uint256 len = uint32(bytes4(ballot[off:off + 4]));
         if (ballot.length != off + 4 + len) return ballot[0:0];
         return ballot[off + 4:off + 4 + len];
+    }
+
+    function statusOf(uint256 electionId) external view returns (Status) {
+        return _elections[electionId].status;
     }
 
     function getElection(uint256 electionId) external view returns (Election memory) {

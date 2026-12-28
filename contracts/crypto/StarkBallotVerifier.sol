@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {IBallotVerifier} from "./IBallotVerifier.sol";
 import {IPartialVerifier} from "./IPartialVerifier.sol";
+import {IDealingJudge} from "./IDealingJudge.sol";
 
 /// @notice Verifies Universitas ballot proofs (crates/pqballot-stark) through the chain's ballot-proof precompile.
 /// One verifier per parameter set; the parameters are the 48-byte block the Rust and TypeScript code share.
@@ -14,25 +15,42 @@ import {IPartialVerifier} from "./IPartialVerifier.sol";
 ///
 /// Partial decryption proofs go to a second precompile. Input: params (48) ++ election id (uint64 BE) ++ trustee (20)
 /// ++ set mask (uint32 BE) ++ for the key share, the sum and the partial each a uint32 BE length and the bytes ++ proof.
-contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier {
+///
+/// Complaints about dealers go to a third precompile (0xBA13): params (48) ++ the complaint (IDealingJudge). Output:
+/// 32 bytes, 1 when the dealer is at fault, 2 when the complainer is, 0 when the complaint cannot be judged.
+contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge {
     /// Address of the precompile in the Universitas Besu fork.
     address public constant BALLOT_PROOF_PRECOMPILE = address(0xBA11);
     address public constant PARTIAL_PROOF_PRECOMPILE = address(0xBA12);
+    address public constant DEALING_JUDGE_PRECOMPILE = address(0xBA13);
     uint256 public constant MAX_KEY_CHUNKS = 96;
 
     bytes public params;
     address public immutable precompile;
     address public immutable partialPrecompile;
+    address public immutable dealingPrecompile;
 
     error BadParams();
 
-    /// @param precompile_ the ballot-proof precompile (0 for the default); the partial-proof precompile is the next
-    /// address (0xBA12 by default), so a test can deploy both mocks side by side
+    /// @param precompile_ the ballot-proof precompile (0 for the default); the partial-proof and dealing-judge
+    /// precompiles are the next two addresses (0xBA12 and 0xBA13 by default), so a test can deploy mocks side by side
     constructor(bytes memory params_, address precompile_) {
         if (params_.length != 48) revert BadParams();
         params = params_;
         precompile = precompile_ == address(0) ? BALLOT_PROOF_PRECOMPILE : precompile_;
         partialPrecompile = precompile_ == address(0) ? PARTIAL_PROOF_PRECOMPILE : address(uint160(precompile_) + 1);
+        dealingPrecompile = precompile_ == address(0) ? DEALING_JUDGE_PRECOMPILE : address(uint160(precompile_) + 2);
+    }
+
+    function supportsDealingJudge() external pure returns (bool) {
+        return true;
+    }
+
+    function judgeDealing(bytes calldata input) external view returns (uint8) {
+        (bool ok, bytes memory out) = dealingPrecompile.staticcall(bytes.concat(params, input));
+        if (!ok || out.length != 32) return 0;
+        uint256 v = abi.decode(out, (uint256));
+        return v == 1 || v == 2 ? uint8(v) : 0;
     }
 
     function supportsPartialProofs() external pure returns (bool) {

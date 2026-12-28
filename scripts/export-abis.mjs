@@ -19,6 +19,7 @@ const contracts = {
   UCreditTreasury: "UCreditTreasury.sol",
   CryptoSchemeRegistry: "CryptoSchemeRegistry.sol",
   EncryptedElection: "EncryptedElection.sol",
+  TrusteeComplaints: "TrusteeComplaints.sol",
 };
 
 const outDir = join(process.cwd(), "packages/sdk/src/abis");

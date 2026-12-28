@@ -535,7 +535,8 @@ secret is `sum_T R_T`.
 - **k - 1 learn nothing:** they miss at least one set entirely, and that set's dealer is honest by definition (it is
   a member), so `R_T` is protected by LWE behind `B_T`.
 - **A wrong piece is caught and attributed:** each member checks `B_T - A R_T` is small (`checkKeyShare`, in
-  WebAssembly or TypeScript) and `combineThresholdBundles` throws `BadDealerError` naming the dealer.
+  WebAssembly or TypeScript) and `combineThresholdBundles` throws `BadDealerError` naming the dealer. The recipient
+  can then prove it to everyone: section 17.
 - **Cost:** the joint secret is a sum of up to C(m, k-1) ternary keys, like an n-of-n election with that many
   trustees; the measured noise stays within the budget (section 14.4 for the flooding part, which dominates).
 
@@ -597,7 +598,9 @@ elections, which now deal every key share through the chain.
 **Flow.** Before any trustee confirms the key, each trustee makes a fresh ML-KEM-768 key pair for the election and
 registers the 1,184-byte encapsulation key. Each dealer seals the bundle for every member of the sets it deals and
 posts it with `postKeyBundle` from its own account (once per recipient). Each recipient reads its bundles from the
-log, opens them, checks every key share against its public half (section 15.2) and destroys its decapsulation key.
+log, opens them and checks every key share against its public half (section 15.2). It keeps its 64-byte channel
+seed until it has confirmed the election's key, because a complaint about a dealer reveals it (section 17), and then
+destroys it.
 
 **Construction.** ML-KEM-768 (FIPS 203) gives a fresh 32-byte secret per bundle; HKDF-SHA256 with the KEM
 ciphertext as salt and the context as info gives the AES-256-GCM key; GCM encrypts the bundle with a random 12-byte
@@ -612,4 +615,57 @@ secrecy, rests on ML-KEM alone. A sealed bundle with six key shares at n = 4096 
 
 **Still open.** A trustee whose decapsulation key leaks later exposes the shares sealed to it; deleting it after
 the shares are checked limits that window, and the shares themselves are also destroyed once the result is final.
+
+## 17. Complaints about dealers (December 2026)
+
+Code: `packages/pqballot/src/complaint.ts` (`judgeDealing`, `complaintSets`); `crates/pqballot-stark/src/complaint.rs`
+(the same judge for the chain); contracts `TrusteeComplaints` and `EncryptedElection.failSetup`; Universitas precompile
+`0xBA13`; SDK `complainAboutDealerCalldata`, `dealingComplaints`. Tests: `test/complaint.test.ts` and
+`test/complaint-vector.test.ts` in the package, the Rust crate's tests, `test/TrusteeComplaints.t.sol`, the API's
+devnet test (a bad dealer and a false complaint, both named), and the Besu precompile test.
+
+**The problem.** Section 14.2 lets a member see that a dealer sent it a wrong share, but only the member: a bare claim
+would let a dishonest trustee blame an honest dealer, and an honest member could not prove anything to the others.
+
+**The complaint.** The member (the recipient) reveals its channel seed for the election, the 64 bytes `d || z` that
+ML-KEM-768 key generation is deterministic in (FIPS 203, KeyGen_internal). Everything else is already on chain or
+registered there by hash: the recipient's encapsulation key, the sealed bundle the dealer posted from its own account,
+and the hash of every set's public share. From the seed anyone can:
+
+1. rebuild the recipient's keys and check that the encapsulation key is the registered one (else the complaint is
+   refused, not judged: a wrong seed proves nothing);
+2. open the sealed bundle as the recipient would (ML-KEM decapsulation, HKDF-SHA256, AES-256-GCM with the context of
+   section 16);
+3. check the bundle: format `UVTD2`, the election's m and k, the dealer's own index, and exactly one share for each set
+   the dealer deals to the recipient (those whose lowest member is the dealer and which contain the recipient);
+4. check each share against its set's registered public share: `|B - A S| <= eta_e` with `S` in `[-eta_s, eta_s]`.
+   The range check on `S` is new in `keyShareError`/`key_share_error` too: a share with large entries might fit `B`
+   but could never be proven in a partial decryption (section 15.1).
+
+Any failure in steps 2 to 4 names the dealer: the bundle is the dealer's statement, signed by its account, and a
+genuine seed opens what was really sent. If every check passes, the complainer is named. There is no third outcome
+for a judged complaint.
+
+**Why the setup always ends.** The seed opens every bundle sealed to the complainer, so after a complaint the shares of
+all its sets are public. The election cannot go on safely whatever the verdict, so `TrusteeComplaints` calls
+`failSetup`, which fails the election with reason `BadDealer`, `FalseComplaint` or (below) `DealingDisputed`, and records
+`faultyTrusteeOf`. The organisation then sets up a new election without the trustee at fault. A complaint is only
+possible while the complainer has not confirmed the key, so it can never stop an election once voting has started
+(voting waits for every confirmation).
+
+**Where it is judged.** On Universitas, `StarkBallotVerifier.judgeDealing` calls the precompile at `0xBA13`, which runs
+`complaint::judge_chain` (chain parameters only, public shares on the CRS). Without a judge, as on a test chain, the
+election fails as `DealingDisputed` and the `DealingComplaint` event carries the evidence: `dealingComplaints` in the
+SDK runs the TypeScript judge on it and names the trustee. The two judges give the same verdicts on the committed
+vectors (`testdata/complaint`).
+
+**Cost (one core, n = 4096, chain parameters, A in memory).** 0.2 s for two sets of two candidates (146 KiB of input,
+about 12.7 million gas), 0.3 s for two sets of eight (578 KiB, about 26.5 million gas). The gas is 8,000,000 plus 32 per
+byte, about 60 to 80 million gas a second. A trustee is in at most 6 sets (section 15.3), so the largest complaint, six
+sets of eight candidates, comes to about 90 million gas with its calldata: under the 100 million gas block limit, but
+not by much.
+
+**Still open.** A dealer who posts no bundle at all is a liveness failure, not a judged fault: the organiser cancels
+and sets up again. A public share that does not decode is refused rather than blamed on its dealer, because the
+organiser registers the hashes.
 

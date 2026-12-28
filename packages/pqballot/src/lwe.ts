@@ -84,6 +84,8 @@ export function keyShareError(p: LweParams, share: LweSecretShare, pk: LwePublic
   const { n, q } = p;
   const L = share.slots;
   if (pk.slots !== L || !sameBytes(share.seed, pk.seed) || share.s.length !== n * L) return null;
+  // a secret outside [-eta_s, eta_s] cannot be proven in a partial decryption and breaks the noise budget
+  for (const sj of share.s) if (sj > p.etaS || sj < -p.etaS) return null;
   let worst = 0n;
   for (let i = 0; i < n; i++) {
     const row = expandRow(pk.seed, i, n, q);

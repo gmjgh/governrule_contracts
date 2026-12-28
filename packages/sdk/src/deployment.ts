@@ -20,6 +20,8 @@ export const DeploymentSchema = z.object({
   treasury: address,
   cryptoSchemes: address,
   encryptedElections: address,
+  /** Absent in deployments made before complaints about dealers existed. */
+  trusteeComplaints: address.optional(),
   gasExemptionRegistry: address,
   validatorRegistry: address,
 });

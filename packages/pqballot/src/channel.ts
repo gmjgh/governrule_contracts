@@ -9,7 +9,9 @@
 // - Authenticated by the chain: dealers post bundles from their own account (EncryptedElection.postKeyBundle), so the
 //   recipient knows who sent each one. That signature is ECDSA, not post-quantum; it only has to hold until the
 //   election's key is confirmed, while confidentiality has to hold for years.
-// - Each trustee makes a fresh channel key pair per election and destroys the private half once it has its shares.
+// - Each trustee makes a fresh channel key pair per election from a 64-byte seed. It keeps the seed until it has
+//   confirmed the election's key: if a dealer sends it a wrong share, revealing the seed is the evidence
+//   (complaint.ts). Then it destroys the seed.
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
 import { gcm } from "@noble/ciphers/aes";
 import { hkdf } from "@noble/hashes/hkdf";
@@ -25,6 +27,9 @@ export interface ChannelKeys {
   encapsulationKey: Uint8Array;
   /** Secret: keep it until every bundle is opened, then destroy it. */
   decapsulationKey: Uint8Array;
+  /** Secret: the 64-byte ML-KEM seed both keys come from. Keep it until you confirm the election's key, because a
+   * complaint about a dealer reveals it (complainAboutDealer); then destroy it. */
+  seed: Uint8Array;
 }
 
 /** Where a bundle belongs: the chain, the EncryptedElection contract, the election, and trustee indexes. */
@@ -37,11 +42,17 @@ export interface BundleContext {
 }
 
 export function newChannelKeys(): ChannelKeys {
-  const k = ml_kem768.keygen(randomBytes(64));
-  return { encapsulationKey: k.publicKey, decapsulationKey: k.secretKey };
+  return channelKeysFromSeed(randomBytes(64));
 }
 
-function contextBytes(ctx: BundleContext): Uint8Array {
+/** The channel keys a 64-byte seed gives (ML-KEM-768 KeyGen_internal(d, z) with seed = d || z). */
+export function channelKeysFromSeed(seed: Uint8Array): ChannelKeys {
+  if (seed.length !== 64) throw new Error("a channel seed is 64 bytes");
+  const k = ml_kem768.keygen(seed);
+  return { encapsulationKey: k.publicKey, decapsulationKey: k.secretKey, seed: seed.slice() };
+}
+
+export function contextBytes(ctx: BundleContext): Uint8Array {
   const contract = fromHex(ctx.contract);
   if (contract.length !== 20) throw new Error("contract must be a 20-byte address");
   if (ctx.electionId < 0n || ctx.electionId >= 1n << 256n || ctx.chainId < 0n || ctx.chainId >= 1n << 64n) throw new Error("bad election or chain id");

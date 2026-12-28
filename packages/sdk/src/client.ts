@@ -24,8 +24,9 @@ import {
   UCreditTreasuryAbi,
   CryptoSchemeRegistryAbi,
   EncryptedElectionAbi,
+  TrusteeComplaintsAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot, judgeDealing as pqJudgeDealing, complaintSets as pqComplaintSets } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -35,7 +36,7 @@ export const ElectionFailReasons = ["None", "LowTurnout", "NoMajority", "TieForR
 export const VoteSupport = { against: 0, for: 1, abstain: 2 } as const;
 export const SchemeStatuses = ["None", "Active", "Deprecated", "Broken"] as const;
 export const EncryptedStatuses = ["None", "Active", "Decided", "Failed", "Canceled", "Disputed"] as const;
-export const EncryptedFailReasons = ["None", "LowTurnout", "Tie", "DecryptionTimeout", "NoVotes"] as const;
+export const EncryptedFailReasons = ["None", "LowTurnout", "Tie", "DecryptionTimeout", "NoVotes", "BadDealer", "FalseComplaint", "DealingDisputed"] as const;
 
 export function universitasChain(chainId: number, rpcUrl: string): Chain {
   return {
@@ -484,6 +485,81 @@ export class UniversitasClient {
       winner: e.winner as Address,
       totals,
     };
+  }
+
+  private requireComplaints(): Address {
+    const c = this.deployment.trusteeComplaints;
+    if (!c) throw new Error("this deployment has no TrusteeComplaints contract");
+    return c;
+  }
+
+  /**
+   * Calldata for the trustee at `recipient` to complain about the dealer at `dealer` (spec section 17): it reveals
+   * the trustee's channel seed, so send it only for a bundle that does not open or holds a share that does not fit
+   * (openKeyBundle or combineThresholdBundles threw). The sealed bundle and the channel key come from the chain;
+   * `publicShares` are the registered public shares (only their hashes are on chain), at least those of the sets
+   * this dealer deals to the recipient. Sending it ends the election's setup, whatever the verdict.
+   */
+  async complainAboutDealerCalldata(electionId: bigint, dealer: number, recipient: number, channelSeed: Uint8Array, publicShares: ReadonlyMap<number, Uint8Array>) {
+    const to = this.requireComplaints();
+    const e = await this.encryptedElection(electionId);
+    const m = e.trustees.length;
+    const sets = pqComplaintSets(m, e.threshold, dealer, recipient);
+    if (sets.length === 0) throw new Error("this dealer deals no set to this trustee");
+    const missing = sets.filter((mask) => !publicShares.has(mask));
+    if (missing.length) throw new Error(`no public share for set ${missing.join(", ")}`);
+    const key = (await this.encryptedElectionChannelKeys(electionId)).get(e.trustees[recipient].toLowerCase());
+    if (!key) throw new Error("this trustee registered no channel key");
+    const bundle = (await this.encryptedElectionKeyBundles(electionId, recipient)).find((b) => b.dealerIndex === dealer);
+    if (!bundle) throw new Error("this dealer posted no bundle to this trustee");
+    const data = encodeFunctionData({
+      abi: TrusteeComplaintsAbi,
+      functionName: "complainAboutDealer",
+      args: [electionId, BigInt(dealer), key, pqHex(channelSeed), bundle.sealed, sets.map(BigInt), sets.map((mask) => pqHex(publicShares.get(mask)!))],
+    });
+    return { to, data };
+  }
+
+  /**
+   * Every complaint about a dealer in the election, with the chain's verdict and the verdict of the TypeScript
+   * judge on the same evidence. Where the chain had no judge (verdict "none", the election failed as disputed),
+   * the TypeScript verdict says who was at fault.
+   */
+  async dealingComplaints(electionId: bigint) {
+    const court = this.deployment.trusteeComplaints;
+    if (!court) return [];
+    const e = await this.encryptedElection(electionId);
+    const logs = (await this.publicClient.getContractEvents({
+      address: court, abi: TrusteeComplaintsAbi, eventName: "DealingComplaint", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+    const out = [];
+    for (const l of logs) {
+      const dealer = Number(l.args.dealer);
+      const recipient = Number(l.args.recipient);
+      const key = (await this.encryptedElectionChannelKeys(electionId)).get(e.trustees[recipient].toLowerCase());
+      const bundle = (await this.encryptedElectionKeyBundles(electionId, recipient)).find((b) => b.dealerIndex === dealer);
+      const masks = (l.args.masks as bigint[]).map(Number);
+      const shares = new Map(masks.map((mask, i) => [mask, pqFromHex((l.args.publicShares as Hex[])[i])]));
+      let judged: { faulty: "dealer" | "complainer" | null; reason: string };
+      try {
+        if (!key || !bundle) throw new Error("the channel key or the bundle is not on chain");
+        judged = pqJudgeDealing({
+          schemeId: e.scheme.name, m: e.trustees.length, k: e.threshold,
+          context: { chainId: BigInt(this.deployment.chainId), contract: this.deployment.encryptedElections, electionId, dealer, recipient },
+          encapsulationKey: pqFromHex(key), channelSeed: pqFromHex(l.args.channelSeed as Hex), sealedBundle: pqFromHex(bundle.sealed), publicShares: shares,
+        });
+      } catch (err) {
+        judged = { faulty: null, reason: (err as Error).message };
+      }
+      const v = Number(l.args.verdict);
+      out.push({
+        dealer: e.trustees[dealer], dealerIndex: dealer, complainer: e.trustees[recipient], complainerIndex: recipient,
+        chainVerdict: v === 1 ? "dealer" : v === 2 ? "complainer" : "none",
+        faulty: judged.faulty === "dealer" ? e.trustees[dealer] : judged.faulty === "complainer" ? e.trustees[recipient] : null,
+        reason: judged.reason,
+      });
+    }
+    return out;
   }
 
   async encryptedElections(offset = 0, limit = 20) {

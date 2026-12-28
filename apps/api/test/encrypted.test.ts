@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { assignSets, bundleHasShares, castBallot, castProvenBallot, combineThresholdBundles, dealSetKeys, getScheme, hex, fromHex, initStark, newChannelKeys, openKeyBundle, provePartialDecryption, sealKeyBundle, thresholdPartialDecrypt, thresholdPublicKey, thresholdSetSecret, thresholdSets } from "@universitas/pqballot";
+import { assignSets, BadDealerError, bundleHasShares, castBallot, castProvenBallot, combineThresholdBundles, dealSetKeys, getScheme, hex, fromHex, initStark, newChannelKeys, openKeyBundle, provePartialDecryption, sealKeyBundle, thresholdPartialDecrypt, thresholdPublicKey, thresholdSetSecret, thresholdSets, pack, unpack } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -222,4 +222,68 @@ suite("post-quantum encrypted election on devnet", () => {
     await initStark();
     await runElection("lwe-regev-v1:dev-goldilocks-n64", true, 2, [2]);
   }, 240_000);
+
+  // a 2-of-3 setup where trustee 0 may send trustee 1 a wrong share for set {0,1}; `complainer` complains about
+  // trustee 0. Without a judge on this chain the setup ends as disputed, and anyone judges the evidence.
+  const complain = async (badShare: boolean, complainer: number) => {
+    const scheme = getScheme(SCHEME);
+    const [m, k] = [3, 2];
+    const setup = scheme.newSetup();
+    const dealt = TRUSTEE_KEYS.map((_, j) => dealSetKeys(SCHEME, setup, 2, m, k, j));
+    const setShares = new Map(dealt.flatMap((d) => [...d.publicShares]));
+    if (badShare) {
+      // trustee 0 swaps in the secret of an unrelated key for set {0,1}
+      const [magic, mB, kB, dB, entry] = unpack(dealt[0].bundles[1]);
+      const other = unpack(unpack(dealSetKeys(SCHEME, setup, 2, m, k, 0).bundles[1])[4])[1];
+      dealt[0].bundles[1] = pack([magic, mB, kB, dB, pack([unpack(entry)[0], other])]);
+    }
+    const publicKey = thresholdPublicKey(SCHEME, m, k, setShares);
+    const block = await pub.getBlock();
+    const start = BigInt(Math.max(Number(block.timestamp), Math.floor(Date.now() / 1000))) + 600n;
+    const config = {
+      electorate: deployment.orgStructure, contextId: University.units.university, schemeId: keccak256(new TextEncoder().encode(SCHEME)),
+      publicKeyHash: keccak256(publicKey), start, votingDuration: 86_400n, decryptionDuration: 86_400n, turnoutBps: 0, precision: 1_000_000, threshold: k,
+    };
+    const trustees = TRUSTEE_KEYS.map((t) => privateKeyToAccount(t).address);
+    await send(ADMIN, "createElection", [config, ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"], trustees, "Complaint demo", ""]);
+    const id = BigInt((await get("/encrypted-elections")).items[0].id);
+    const channel = TRUSTEE_KEYS.map(() => newChannelKeys());
+    for (let i = 0; i < m; i++) await send(TRUSTEE_KEYS[i], "registerChannelKey", [id, hex(channel[i].encapsulationKey)]);
+    const ctx = (dealer: number, recipient: number) => ({ chainId: 31337n, contract: deployment.encryptedElections, electionId: id, dealer, recipient });
+    for (let j = 0; j < m; j++) {
+      for (let i = 0; i < m; i++) {
+        if (i === j || !bundleHasShares(dealt[j].bundles[i])) continue;
+        await send(TRUSTEE_KEYS[j], "postKeyBundle", [id, BigInt(i), hex(sealKeyBundle(channel[i].encapsulationKey, dealt[j].bundles[i], ctx(j, i)))]);
+      }
+    }
+    const sets = thresholdSets(m, k);
+    await send(ADMIN, "registerKeyShares", [id, sets.map(BigInt), sets.map((mask) => keccak256(setShares.get(mask)!))]);
+    const client = new UniversitasClient({ rpcUrl: rpc!, deployment: deployment as unknown as Deployment });
+    // the recipient opens what it was sent; a wrong share shows when it combines them
+    const posted = await client.encryptedElectionKeyBundles(id, complainer);
+    const received = posted.map((p) => openKeyBundle(channel[complainer].decapsulationKey, fromHex(p.sealed), ctx(p.dealerIndex, complainer)));
+    const combine = () => combineThresholdBundles(SCHEME, complainer, [dealt[complainer].bundles[complainer], ...received], setShares);
+    if (badShare) expect(combine).toThrow(BadDealerError);
+    else expect(combine).not.toThrow();
+    const tx = await client.complainAboutDealerCalldata(id, 0, complainer, channel[complainer].seed, setShares);
+    const hash = await wallet(TRUSTEE_KEYS[complainer]).sendTransaction({ to: tx.to, data: tx.data } as never);
+    expect((await pub.waitForTransactionReceipt({ hash })).status).toBe("success");
+    const e = await client.encryptedElection(id);
+    expect(e.status).toBe("Failed");
+    expect(e.failReason).toBe("DealingDisputed");
+    const [verdict] = await client.dealingComplaints(id);
+    expect(verdict.chainVerdict).toBe("none");
+    return { verdict, trustees };
+  };
+
+  it("names a dealer who sent a wrong key share, from the evidence of the complaint", async () => {
+    const { verdict, trustees } = await complain(true, 1);
+    expect(verdict.faulty).toBe(trustees[0]);
+    expect(verdict.reason).toMatch(/set 3/);
+  }, 120_000);
+
+  it("names a trustee who complains about a dealing that was right", async () => {
+    const { verdict, trustees } = await complain(false, 2);
+    expect(verdict.faulty).toBe(trustees[2]);
+  }, 120_000);
 });

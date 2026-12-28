@@ -18,6 +18,7 @@ import {HistoryIndex} from "../contracts/core/HistoryIndex.sol";
 import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol";
 import {StarkBallotVerifier} from "../contracts/crypto/StarkBallotVerifier.sol";
 import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
+import {TrusteeComplaints} from "../contracts/elections/TrusteeComplaints.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
@@ -38,6 +39,7 @@ contract DeployUniversity is Script {
     HistoryIndex internal history;
     CryptoSchemeRegistry internal cryptoSchemes;
     EncryptedElection internal encryptedElections;
+    TrusteeComplaints internal trusteeComplaints;
     GasExemptionRegistry internal gas;
     ValidatorRegistry internal validators;
 
@@ -75,6 +77,7 @@ contract DeployUniversity is Script {
         vm.serializeAddress(k, "treasury", address(treasury));
         vm.serializeAddress(k, "cryptoSchemes", address(cryptoSchemes));
         vm.serializeAddress(k, "encryptedElections", address(encryptedElections));
+        vm.serializeAddress(k, "trusteeComplaints", address(trusteeComplaints));
         vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
         string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
@@ -325,6 +328,9 @@ contract DeployUniversity is Script {
         }
         history.grantRole(history.WRITER_ROLE(), address(encryptedElections));
         encryptedElections.setHistoryIndex(address(history));
+        // complaints about dealers end a k-of-m setup naming who was at fault (spec section 17)
+        trusteeComplaints = new TrusteeComplaints(encryptedElections, address(forwarder));
+        encryptedElections.grantRole(encryptedElections.COMPLAINTS_ROLE(), address(trusteeComplaints));
     }
 
     function _log() internal view {
@@ -340,6 +346,7 @@ contract DeployUniversity is Script {
         console2.log("treasury", address(treasury));
         console2.log("cryptoSchemes", address(cryptoSchemes));
         console2.log("encryptedElections", address(encryptedElections));
+        console2.log("trusteeComplaints", address(trusteeComplaints));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");
