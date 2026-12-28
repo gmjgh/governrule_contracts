@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EncryptedElectionAbi, University, UniversitasClient, parseDeployment, universitasChain } from "@universitas/sdk";
-import { castProvenBallot, getScheme, hex, fromHex, initStark, provePartialDecryption } from "@universitas/pqballot";
+import { castProvenBallot, getScheme, hex, fromHex, initStark, initWasm, provePartialDecryption } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 
@@ -61,6 +61,7 @@ const waitUntil = async (timestamp: bigint) => {
 };
 
 async function main() {
+  await initWasm();
   await initStark();
   const scheme = getScheme(SCHEME);
   const t = (label: string, since: number) => console.log(`${label}: ${((performance.now() - since) / 1000).toFixed(1)} s`);
