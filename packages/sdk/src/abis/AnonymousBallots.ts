@@ -12,6 +12,11 @@ export const AnonymousBallotsAbi = [
         "name": "forwarder",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "poseidon2_",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "nonpayable"
@@ -383,6 +388,19 @@ export const AnonymousBallotsAbi = [
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "poseidon2",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "view"
