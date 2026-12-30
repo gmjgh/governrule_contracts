@@ -1,6 +1,6 @@
 import { createWalletClient, http, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { HierarchyVotingAbi, ERC2771ForwarderAbi, universitasChain, type UniversitasClient } from "@universitas/sdk";
+import { HierarchyVotingAbi, ERC2771ForwarderAbi, AnonymousBallotsAbi, universitasChain, type UniversitasClient } from "@universitas/sdk";
 
 export interface ForwardRequest {
   from: Address;
@@ -39,6 +39,23 @@ export class Relayer {
       abi: HierarchyVotingAbi,
       functionName: "castVoteBySig",
       args: [input.proposalId, input.support, input.voter, input.reason, input.signature],
+    });
+    return this.send(request);
+  }
+
+  /**
+   * Submits an anonymous ballot (spec section 19). Nobody signs it: the proof shows that a registered voter made it,
+   * so the relayer is the sender and the chain sees no voter at all.
+   */
+  async relayAnonymousBallot(input: { electionId: bigint; ballot: Hex; nullifier: Hex; proof: Hex }) {
+    const to = this.client.deployment.anonymousBallots;
+    if (!to) throw new Error("this deployment has no AnonymousBallots contract");
+    const { request } = await this.client.publicClient.simulateContract({
+      account: this.wallet.account,
+      address: to,
+      abi: AnonymousBallotsAbi,
+      functionName: "castAnonymousBallot",
+      args: [input.electionId, input.ballot, input.nullifier, input.proof],
     });
     return this.send(request);
   }

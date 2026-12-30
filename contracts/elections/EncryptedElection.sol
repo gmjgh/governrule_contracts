@@ -26,11 +26,14 @@ import {IPartialVerifier} from "../crypto/IPartialVerifier.sol";
 /// those key shares are accepted. Without such a verifier (a chain without the precompiles) a proven partial carries
 /// its proof in the `PartialDecryptionProof` event, and the tally software checks it.
 ///
-/// Prototype limit: the voter's weight is public (taken from the snapshot, not hidden inside the ballot).
+/// Ballots cast here carry the voter's address and public weight. In an anonymous election (AnonymousBallots, spec
+/// section 19) ballots are cast there instead, hide the voter and the weight, and carry one more slot: the turnout.
 contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, HistoryWriter {
     bytes32 public constant ORGANISER_ROLE = keccak256("ORGANISER_ROLE");
     /// @notice Held by TrusteeComplaints, which ends an election's setup after a complaint about a dealer.
     bytes32 public constant COMPLAINTS_ROLE = keccak256("COMPLAINTS_ROLE");
+    /// @notice Held by AnonymousBallots, which marks its elections and adds each registered voter's points.
+    bytes32 public constant ANONYMOUS_ROLE = keccak256("ANONYMOUS_ROLE");
     uint256 public constant BPS = 10_000;
 
     enum Status {
@@ -130,6 +133,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => mapping(address dealer => mapping(uint256 recipient => bytes32))) public keyBundleHashOf;
     /// @notice The trustee a complaint found at fault (zero when the chain could not judge it).
     mapping(uint256 electionId => address) public faultyTrusteeOf;
+    /// @notice The AnonymousBallots contract of an anonymous election (zero for a public-weight one).
+    mapping(uint256 electionId => address) public anonymousRegistryOf;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -450,6 +455,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     function castBallot(uint256 electionId, bytes calldata ballot, bytes calldata proof) external {
         Election storage e = _elections[electionId];
         if (e.status != Status.Active) revert NotActive();
+        if (anonymousRegistryOf[electionId] != address(0)) revert WrongScheme();
         if (block.timestamp < e.config.start || block.timestamp > e.config.start + e.config.votingDuration) {
             revert WrongPhase();
         }
@@ -493,6 +499,19 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         ballotHashOf[electionId][voter] = h;
         emit BallotCast(electionId, voter, points, h, ballot);
         _logHistory(keccak256("election.voted"), bytes32(electionId), h, _keys1(_accountKey(voter)));
+    }
+
+    /// @notice AnonymousBallots marks its election before voting starts (points 0) and then adds each registered
+    /// voter's points and weight: in an anonymous election castPoints and castWeight count registered voters, and the
+    /// turnout is decrypted from the ballots' last slot.
+    function addAnonymousPoints(uint256 electionId, uint256 points, uint256 weight) external onlyRole(ANONYMOUS_ROLE) {
+        Election storage e = _elections[electionId];
+        if (e.status != Status.Active || block.timestamp >= e.config.start) revert WrongPhase();
+        address registry = anonymousRegistryOf[electionId];
+        if (registry == address(0)) anonymousRegistryOf[electionId] = msg.sender;
+        else if (registry != msg.sender) revert WrongScheme();
+        e.castPoints += points;
+        e.castWeight += weight;
     }
 
     // ------------------------------------------------------------------ counting
@@ -601,12 +620,20 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
         if (submittedResultOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
         if (e.partialsPublished != setCountOf[electionId]) revert WrongPhase(); // one partial per set (per trustee for k = m)
-        if (totals.length != _candidates[electionId].length) revert InvalidTotals();
+        uint256 candidates = _candidates[electionId].length;
+        bool anon = anonymousRegistryOf[electionId] != address(0);
+        // an anonymous election's last total is the turnout in points, at most the registered voters' points
+        if (totals.length != candidates + (anon ? 1 : 0)) revert InvalidTotals();
         uint256 sum;
-        for (uint256 i = 0; i < totals.length; ++i) {
+        for (uint256 i = 0; i < candidates; ++i) {
             sum += totals[i];
         }
-        if (sum > e.castPoints) revert InvalidTotals();
+        uint256 cap = e.castPoints;
+        if (anon) {
+            if (totals[candidates] > cap) revert InvalidTotals();
+            cap = totals[candidates];
+        }
+        if (sum > cap) revert InvalidTotals();
 
         bytes32 h = keccak256(abi.encode(totals));
         submittedResultOf[electionId][trustee] = h;
@@ -650,13 +677,15 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
 
     function _decide(uint256 electionId, Election storage e, uint256[] calldata totals) internal {
         _totals[electionId] = totals;
-        if (e.castWeight * BPS < e.eligibleWeight * e.config.turnoutBps) {
-            return _fail(electionId, e, FailReason.LowTurnout, totals);
-        }
+        uint256 candidates = _candidates[electionId].length;
+        bool low = anonymousRegistryOf[electionId] != address(0)
+            ? totals[candidates] * BPS < uint256(e.config.precision) * e.config.turnoutBps
+            : e.castWeight * BPS < e.eligibleWeight * e.config.turnoutBps;
+        if (low) return _fail(electionId, e, FailReason.LowTurnout, totals);
         uint256 best;
         uint256 bestIndex;
         bool tie;
-        for (uint256 i = 0; i < totals.length; ++i) {
+        for (uint256 i = 0; i < candidates; ++i) {
             if (totals[i] > best) {
                 best = totals[i];
                 bestIndex = i;

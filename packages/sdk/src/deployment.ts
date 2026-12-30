@@ -22,6 +22,8 @@ export const DeploymentSchema = z.object({
   encryptedElections: address,
   /** Absent in deployments made before complaints about dealers existed. */
   trusteeComplaints: address.optional(),
+  /** Absent in deployments made before anonymous (hidden-weight) elections existed. */
+  anonymousBallots: address.optional(),
   gasExemptionRegistry: address,
   validatorRegistry: address,
 });

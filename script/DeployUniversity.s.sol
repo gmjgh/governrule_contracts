@@ -19,6 +19,7 @@ import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol
 import {StarkBallotVerifier} from "../contracts/crypto/StarkBallotVerifier.sol";
 import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
 import {TrusteeComplaints} from "../contracts/elections/TrusteeComplaints.sol";
+import {AnonymousBallots} from "../contracts/elections/AnonymousBallots.sol";
 import {GasExemptionRegistry} from "../contracts/chain/GasExemptionRegistry.sol";
 import {ValidatorRegistry} from "../contracts/chain/ValidatorRegistry.sol";
 import {UniversityModel} from "../contracts/examples/university/UniversityModel.sol";
@@ -40,6 +41,7 @@ contract DeployUniversity is Script {
     CryptoSchemeRegistry internal cryptoSchemes;
     EncryptedElection internal encryptedElections;
     TrusteeComplaints internal trusteeComplaints;
+    AnonymousBallots internal anonymousBallots;
     GasExemptionRegistry internal gas;
     ValidatorRegistry internal validators;
 
@@ -78,6 +80,7 @@ contract DeployUniversity is Script {
         vm.serializeAddress(k, "cryptoSchemes", address(cryptoSchemes));
         vm.serializeAddress(k, "encryptedElections", address(encryptedElections));
         vm.serializeAddress(k, "trusteeComplaints", address(trusteeComplaints));
+        vm.serializeAddress(k, "anonymousBallots", address(anonymousBallots));
         vm.serializeAddress(k, "gasExemptionRegistry", address(gas));
         string memory json = vm.serializeAddress(k, "validatorRegistry", address(validators));
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
@@ -331,6 +334,11 @@ contract DeployUniversity is Script {
         // complaints about dealers end a k-of-m setup naming who was at fault (spec section 17)
         trusteeComplaints = new TrusteeComplaints(encryptedElections, address(forwarder));
         encryptedElections.grantRole(encryptedElections.COMPLAINTS_ROLE(), address(trusteeComplaints));
+        // hidden-weight elections (spec section 19); on Universitas the voter trees hash with the Poseidon2 precompile
+        address poseidon2 = vm.envOr("POSEIDON2_PRECOMPILE", block.chainid == UNIVERSITAS_CHAIN_ID) ? address(0xBA15) : address(0);
+        anonymousBallots = new AnonymousBallots(encryptedElections, address(forwarder), poseidon2);
+        encryptedElections.grantRole(encryptedElections.ORGANISER_ROLE(), address(anonymousBallots));
+        encryptedElections.grantRole(encryptedElections.ANONYMOUS_ROLE(), address(anonymousBallots));
     }
 
     function _log() internal view {
@@ -347,6 +355,7 @@ contract DeployUniversity is Script {
         console2.log("cryptoSchemes", address(cryptoSchemes));
         console2.log("encryptedElections", address(encryptedElections));
         console2.log("trusteeComplaints", address(trusteeComplaints));
+        console2.log("anonymousBallots", address(anonymousBallots));
         console2.log("gasExemptionRegistry", address(gas));
         console2.log("validatorRegistry", address(validators));
         console2.log("next: enrol members, then hand admin and upgrader roles to the governance executor");

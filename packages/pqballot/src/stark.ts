@@ -18,7 +18,23 @@ interface Exports {
   stark_verify_chain(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, voter: number, allowDev: number): number;
   stark_prove_partial(params: number, secret: number, secretLen: number, key: number, keyLen: number, ct: number, ctLen: number, d: number, dLen: number, election: bigint, trustee: number, setMask: number, seed: number): number;
   stark_verify_partial_chain(params: number, key: number, keyLen: number, ct: number, ctLen: number, d: number, dLen: number, proof: number, proofLen: number, election: bigint, trustee: number, setMask: number, allowDev: number): number;
+  stark_anon_leaf(seed: number): number;
+  stark_anon_nullifier(seed: number, election: bigint): number;
+  stark_anon_root(leaves: number, len: number): number;
+  stark_anon_prove(params: number, pk: number, pkLen: number, choice: number, election: bigint, voterSeed: number, cls: number, leaves: number, leavesLen: number, stmt: number, stmtLen: number, seed: number): number;
+  stark_anon_verify_chain(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, nullifier: number, stmt: number, stmtLen: number, allowDev: number): number;
 }
+
+/** @internal Used by anon.ts. */
+export function starkCall<T>(f: (x: Exports, mem: WasmMemory) => T): T {
+  return guarded(() => {
+    const { x, mem } = need();
+    return f(x, mem);
+  });
+}
+
+/** @internal */
+export { unwrap as starkUnwrap };
 
 let stark: { x: Exports; mem: WasmMemory } | null = null;
 let compiled: WebAssembly.Module | null = null;

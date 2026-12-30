@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Address, Hex } from "viem";
 import { UniversitasClient, toJson, tools, toolJsonSchema, runTool, EncryptedElectionAbi } from "@universitas/sdk";
 import { decodeFunctionData, toFunctionSelector } from "viem";
-import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, initStark } from "@universitas/pqballot";
+import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, verifyAnonymousBallotProof, initStark } from "@universitas/pqballot";
 import type { Config } from "./config.js";
 import { Relayer } from "./relayer.js";
 import { chat, type ChatMessage } from "./chat.js";
@@ -197,7 +197,9 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
         signature: sig,
       })
       .parse(await c.req.json());
-    const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury, client.deployment.encryptedElections].map((t) => t.toLowerCase());
+    const allowedTargets = [client.deployment.elections, client.deployment.hierarchyVoting, client.deployment.treasury, client.deployment.encryptedElections, client.deployment.anonymousBallots]
+      .filter((t): t is Address => Boolean(t))
+      .map((t) => t.toLowerCase());
     if (!allowedTargets.includes(b.request.to.toLowerCase())) {
       return c.json({ error: "the relayer only forwards calls to the voting, election, encrypted election and treasury modules" }, 400);
     }
@@ -214,6 +216,27 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     // one request per signer at a time: two copies of one signed request would both pass the checks above, and
     // the second would only revert on chain after using block space
     return json(c, await perSigner(forward.from, () => relayer!.relayForward(forward, b.signature as Hex)));
+  });
+
+  // Anonymous ballots carry no signature: the proof is the authorisation, so it is checked before the relayer pays,
+  // and one ballot per nullifier is in flight at a time. The relayer sees the sender's network address but the chain
+  // does not; a voter who wants to hide that too can submit through any other account or a mix network.
+  app.post("/relay/anonymous-ballot", async (c) => {
+    if (!hasKey(c.req.header("x-api-key")) && !limits.client(clientOf(c), config.RELAY_PER_CLIENT_PER_MINUTE)) {
+      return c.json({ error: "too many requests; try again in a minute" }, 429);
+    }
+    if (!relayer) return c.json({ error: "relayer not configured" }, 503);
+    const b = z.object({ electionId: z.coerce.bigint(), ballot: sig, nullifier: hex32, proof: sig }).parse(await c.req.json());
+    if (!limits.signer(`nullifier:${b.nullifier.toLowerCase()}`, config.RELAY_PER_MINUTE)) return c.json({ error: "too many ballots with this nullifier; try again in a minute" }, 429);
+    starkReady ??= initStark();
+    await starkReady;
+    const key = await client.encryptedElectionPublicKey(b.electionId);
+    if (!key) return c.json({ error: "the election's public key is not published yet" }, 400);
+    const { statement } = await client.anonymousStatement(b.electionId);
+    const reason = verifyAnonymousBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(b.proof), b.electionId, b.nullifier, statement);
+    if (reason) return c.json({ error: `invalid ballot proof: ${reason}` }, 400);
+    const ballot = { electionId: b.electionId, ballot: b.ballot as Hex, nullifier: b.nullifier as Hex, proof: b.proof as Hex };
+    return json(c, await perSigner(b.nullifier as Address, () => relayer!.relayAnonymousBallot(ballot)));
   });
 
   // ---------------------------------------------------------------- ballot proofs
@@ -345,6 +368,24 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
       return r === null ? c.json({ error: "too many requests; try again in a minute" }, 429) : json(c, r);
     });
   }
+  // anonymous (hidden-weight) elections: the classes and their leaves, which a voter's device needs to prove a ballot
+  app.get("/encrypted-elections/:id/anonymous", async (c) => json(c, await client.anonymousStatement(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  app.get("/encrypted-elections/:id/anonymous/classes/:class/leaves", async (c) => {
+    const id = BigInt(z.coerce.number().int().min(1).parse(c.req.param("id")));
+    const cls = z.coerce.number().int().min(0).max(7).parse(c.req.param("class"));
+    return json(c, { leaves: await client.anonymousClassLeaves(id, cls) });
+  });
+  app.get("/encrypted-elections/:id/anonymous/registrations/:account", async (c) => {
+    const r = await client.anonymousRegistration(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))), addr.parse(c.req.param("account")) as Address);
+    return r ? json(c, r) : c.json({ error: "not registered" }, 404);
+  });
+  app.post("/typed-data/anonymous-registration", async (c) => {
+    const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, leaf: hex32 }).parse(await c.req.json());
+    const to = client.deployment.anonymousBallots;
+    if (!to) return c.json({ error: "this deployment has no AnonymousBallots contract" }, 404);
+    // 16 Poseidon2 compressions in Solidity (about 32k gas each) when the chain has no Poseidon2 precompile
+    return json(c, await client.forwardRequestTypedData(b.voter as Address, to, client.registerAnonymousCalldata(BigInt(b.electionId), b.leaf as Hex), 1_200_000n));
+  });
   app.post("/typed-data/encrypted-ballot", async (c) => {
     const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, ballot: sig, proof: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).default("0x") }).parse(await c.req.json());
     const data = client.castEncryptedBallotCalldata(BigInt(b.electionId), b.ballot as Hex, b.proof as Hex);

@@ -14,3 +14,4 @@ export { UCreditTreasuryAbi } from "./UCreditTreasury.js";
 export { CryptoSchemeRegistryAbi } from "./CryptoSchemeRegistry.js";
 export { EncryptedElectionAbi } from "./EncryptedElection.js";
 export { TrusteeComplaintsAbi } from "./TrusteeComplaints.js";
+export { AnonymousBallotsAbi } from "./AnonymousBallots.js";

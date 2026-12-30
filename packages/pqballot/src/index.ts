@@ -8,3 +8,4 @@ export { newTrusteeShare, decryptOnce, proveDecryption, destroyShare, ShareAlrea
 export { thresholdSets, assignSets, setDealer, dealSetKeys, thresholdPublicKey, combineThresholdBundles, BadDealerError, thresholdShareSets, thresholdSetSecret, thresholdPartialDecrypt, MAX_TRUSTEES, MAX_SETS, type SetKeys } from "./threshold.js";
 export { newChannelKeys, channelKeysFromSeed, contextBytes, sealKeyBundle, openKeyBundle, bundleHasShares, CHANNEL_KEY_BYTES, type ChannelKeys, type BundleContext } from "./channel.js";
 export { judgeDealing, complaintSets, MalformedComplaintError, KEM_CIPHERTEXT_BYTES, type DealingComplaint, type DealingVerdict } from "./complaint.js";
+export { anonymousSeedFromSignature, anonymousSeedMessage, newAnonymousSeed, anonymousLeaf, anonymousNullifier, classRoot, encodeStatement, castAnonymousBallot, verifyAnonymousBallotProof, decryptAnonymousResult, ANON_TREE_DEPTH, MAX_WEIGHT_CLASSES, type AnonymousStatement } from "./anon.js";

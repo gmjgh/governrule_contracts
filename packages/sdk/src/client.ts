@@ -25,10 +25,13 @@ import {
   CryptoSchemeRegistryAbi,
   EncryptedElectionAbi,
   TrusteeComplaintsAbi,
+  AnonymousBallotsAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot, judgeDealing as pqJudgeDealing, complaintSets as pqComplaintSets } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot, judgeDealing as pqJudgeDealing, complaintSets as pqComplaintSets, verifyAnonymousBallotProof as pqVerifyAnonymousBallotProof, decryptAnonymousResult as pqDecryptAnonymousResult, type AnonymousStatement } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
+
+const ZERO = "0x0000000000000000000000000000000000000000" as Address;
 
 export const ProposalStates = ["Pending", "Active", "Defeated", "Succeeded", "Executed", "Canceled"] as const;
 export const ElectionStatuses = ["None", "Active", "Decided", "Failed", "Canceled"] as const;
@@ -445,6 +448,7 @@ export class UniversitasClient {
     ]);
     const scheme = await this.read<{ name: string; status: number }>(this.deployment.cryptoSchemes, CryptoSchemeRegistryAbi, "scheme", [e.config.schemeId]);
     const totals = await this.read<bigint[]>(ee, EncryptedElectionAbi, "totalsOf", [electionId]);
+    const anonymousRegistry = await this.read<Address>(ee, EncryptedElectionAbi, "anonymousRegistryOf", [electionId]).catch(() => ZERO);
     const now = (await this.publicClient.getBlock()).timestamp;
     const end = BigInt(e.config.start) + BigInt(e.config.votingDuration);
     const phase =
@@ -484,7 +488,82 @@ export class UniversitasClient {
       resultsSubmitted: Number(e.resultsSubmitted),
       winner: e.winner as Address,
       totals,
+      /**
+       * Hidden-weight election (spec section 19): ballots are cast in AnonymousBallots, castPoints counts the
+       * registered voters, and the last total is the turnout in points.
+       */
+      anonymous: anonymousRegistry !== ZERO,
     };
+  }
+
+  // ---------------------------------------------------------------- anonymous (hidden-weight) elections
+
+  private requireAnonymous(): Address {
+    const a = this.deployment.anonymousBallots;
+    if (!a) throw new Error("this deployment has no AnonymousBallots contract");
+    return a;
+  }
+
+  /** The weight classes: each tree's root, size and points, and the statement the ballot proofs take. */
+  async anonymousStatement(electionId: bigint) {
+    const a = this.requireAnonymous();
+    const n = Number(await this.read<bigint>(a, AnonymousBallotsAbi, "classCount", [electionId]));
+    const classes = await Promise.all(
+      Array.from({ length: n }, async (_, i) => {
+        const [root, size, points] = await this.read<readonly [Hex, bigint, bigint]>(a, AnonymousBallotsAbi, "classOf", [electionId, BigInt(i)]);
+        return { index: i, root, size: Number(size), points };
+      }),
+    );
+    const statement: AnonymousStatement = { roots: classes.map((c) => c.root), points: classes.map((c) => c.points) };
+    return { classes, statement, encoded: await this.read<Hex>(a, AnonymousBallotsAbi, "statementOf", [electionId]) };
+  }
+
+  /** The leaves registered in one class, in order (from the log, each checked against its index). */
+  async anonymousClassLeaves(electionId: bigint, classIndex: number): Promise<Hex[]> {
+    const a = this.requireAnonymous();
+    const logs = (await this.publicClient.getContractEvents({
+      address: a, abi: AnonymousBallotsAbi, eventName: "VoterRegistered", args: { electionId, class: BigInt(classIndex) }, fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+    const leaves: Hex[] = [];
+    for (const l of logs) {
+      if (Number(l.args.index) !== leaves.length) throw new Error("the class's registrations are out of order in the log");
+      leaves.push(l.args.leaf as Hex);
+    }
+    return leaves;
+  }
+
+  /** The voter's registration: the leaf, its class and that class's points (null when not registered). */
+  async anonymousRegistration(electionId: bigint, voter: Address) {
+    const a = this.requireAnonymous();
+    const logs = (await this.publicClient.getContractEvents({
+      address: a, abi: AnonymousBallotsAbi, eventName: "VoterRegistered", args: { electionId, voter }, fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+    const l = logs[0];
+    return l ? { leaf: l.args.leaf as Hex, classIndex: Number(l.args.class), index: Number(l.args.index), points: l.args.points as bigint } : null;
+  }
+
+  registerAnonymousCalldata(electionId: bigint, leaf: Hex): Hex {
+    return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "register", args: [electionId, leaf] });
+  }
+
+  castAnonymousBallotCalldata(electionId: bigint, ballot: Hex, nullifier: Hex, proof: Hex): Hex {
+    return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "castAnonymousBallot", args: [electionId, ballot, nullifier, proof] });
+  }
+
+  /** The latest ballot per nullifier, from the log and checked against the hash the contract counts. */
+  async countedAnonymousBallots(electionId: bigint) {
+    const a = this.requireAnonymous();
+    const logs = (await this.publicClient.getContractEvents({
+      address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotCast", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+    const latest = new Map<string, { nullifier: Hex; ballotHash: Hex; ballot: Hex }>();
+    for (const l of logs) latest.set((l.args.nullifier as string).toLowerCase(), { nullifier: l.args.nullifier, ballotHash: l.args.ballotHash, ballot: l.args.ballot });
+    const out = [];
+    for (const b of latest.values()) {
+      const counted = await this.read<Hex>(a, AnonymousBallotsAbi, "ballotHashOf", [electionId, b.nullifier]);
+      if (counted === b.ballotHash) out.push(b);
+    }
+    return out;
   }
 
   private requireComplaints(): Address {
@@ -611,6 +690,7 @@ export class UniversitasClient {
    */
   async encryptedElectionSum(electionId: bigint) {
     const ee = this.deployment.encryptedElections;
+    if ((await this.encryptedElection(electionId)).anonymous) return this.anonymousElectionSum(electionId);
     const [e, ballots, verifier] = await Promise.all([
       this.encryptedElection(electionId),
       this.countedEncryptedBallots(electionId),
@@ -650,6 +730,51 @@ export class UniversitasClient {
     }
     const sum = pqEncryptedSum(e.scheme.name, counted.map((b) => ({ ballot: pqFromHex(b.ballot), weight: b.points })));
     return { scheme: e.scheme.name, sum: pqHex(sum), ballots: counted.length, castPoints: e.castPoints, proofsChecked, excluded, onChainVerifier: onChain };
+  }
+
+  /**
+   * The sum of an anonymous election: the latest ballot per nullifier, each with weight 1 (the points are inside the
+   * ballots). Without an on-chain verifier, only ballots whose proof checks out against the election's classes count.
+   */
+  async anonymousElectionSum(electionId: bigint) {
+    const ee = this.deployment.encryptedElections;
+    const [e, ballots, verifier] = await Promise.all([
+      this.encryptedElection(electionId),
+      this.countedAnonymousBallots(electionId),
+      this.read<Address>(ee, EncryptedElectionAbi, "verifierOf", [electionId]),
+    ]);
+    const onChain = verifier !== ZERO;
+    const slots = e.candidates.length + 1;
+    const excluded: { nullifier: Hex; reason: string }[] = [];
+    let counted = ballots.filter((b) => {
+      const why = pqCheckBallot(e.scheme.name, pqFromHex(b.ballot), slots);
+      if (why !== null) excluded.push({ nullifier: b.nullifier, reason: why });
+      return why === null;
+    });
+    let proofsChecked: boolean = onChain;
+    if (!onChain) {
+      if (pqStarkReady()) {
+        const a = this.requireAnonymous();
+        const [key, st, proofLogs] = await Promise.all([
+          this.encryptedElectionPublicKey(electionId),
+          this.anonymousStatement(electionId),
+          this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotProof", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock) } as never) as unknown as Promise<{ args: Record<string, any> }[]>,
+        ]);
+        if (!key) throw new Error("the election's public key is not in the log");
+        const proofOf = new Map(proofLogs.map((l) => [`${(l.args.nullifier as string).toLowerCase()}:${l.args.ballotHash}`, l.args.proof as Hex]));
+        const wellFormed = counted;
+        counted = [];
+        for (const b of wellFormed) {
+          const proof = proofOf.get(`${b.nullifier.toLowerCase()}:${b.ballotHash}`);
+          const why = proof ? pqVerifyAnonymousBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(proof), electionId, b.nullifier, st.statement) : "no proof";
+          if (why === null) counted.push(b);
+          else excluded.push({ nullifier: b.nullifier, reason: why });
+        }
+        proofsChecked = true;
+      }
+    }
+    const sum = pqEncryptedSum(e.scheme.name, counted.map((b) => ({ ballot: pqFromHex(b.ballot), weight: 1n })));
+    return { scheme: e.scheme.name, sum: pqHex(sum), ballots: counted.length, castPoints: e.castPoints, proofsChecked, excluded, onChainVerifier: onChain, anonymous: true };
   }
 
   /**
@@ -736,7 +861,12 @@ export class UniversitasClient {
     if (s.proofsChecked === false) throw new Error("load the proof module (initStark) to check the ballots' proofs before verifying the result");
     const partialCheck = await this.checkPartialProofs(electionId, e.scheme.name, s.sum as Hex, published, s.onChainVerifier);
     if (partialCheck.checked === false) throw new Error("load the proof module (initStark) to check the partial decryptions' proofs before verifying the result");
-    const r = pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
+    const r = e.anonymous
+      ? (() => {
+          const a = pqDecryptAnonymousResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
+          return { ...a, totals: [...a.totals, a.turnout], blankWeight: a.blankPoints };
+        })()
+      : pqDecryptResult(e.scheme.name, pqFromHex(s.sum), partials, e.castPoints);
     r.problems.push(...partialCheck.problems);
     if (partialCheck.problems.length) r.ok = false;
     const recorded = e.totals.map((x) => BigInt(x));

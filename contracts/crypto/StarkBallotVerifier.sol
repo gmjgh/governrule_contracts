@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {IBallotVerifier} from "./IBallotVerifier.sol";
 import {IPartialVerifier} from "./IPartialVerifier.sol";
 import {IDealingJudge} from "./IDealingJudge.sol";
+import {IAnonymousBallotVerifier} from "./IAnonymousBallotVerifier.sol";
 
 /// @notice Verifies Universitas ballot proofs (crates/pqballot-stark) through the chain's ballot-proof precompile.
 /// One verifier per parameter set; the parameters are the 48-byte block the Rust and TypeScript code share.
@@ -18,17 +19,23 @@ import {IDealingJudge} from "./IDealingJudge.sol";
 ///
 /// Complaints about dealers go to a third precompile (0xBA13): params (48) ++ the complaint (IDealingJudge). Output:
 /// 32 bytes, 1 when the dealer is at fault, 2 when the complainer is, 0 when the complaint cannot be judged.
-contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge {
+///
+/// Anonymous ballots go to a fourth precompile (0xBA14): params (48) ++ election id (uint64 BE) ++ nullifier (32) ++
+/// number of key chunks (1 byte) ++ the chunk addresses ++ uint16 BE statement length ++ statement ++ uint32 BE
+/// ciphertext length ++ ciphertext ++ proof. Output: 32 bytes, 1 if the proof is valid.
+contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge, IAnonymousBallotVerifier {
     /// Address of the precompile in the Universitas Besu fork.
     address public constant BALLOT_PROOF_PRECOMPILE = address(0xBA11);
     address public constant PARTIAL_PROOF_PRECOMPILE = address(0xBA12);
     address public constant DEALING_JUDGE_PRECOMPILE = address(0xBA13);
+    address public constant ANONYMOUS_BALLOT_PRECOMPILE = address(0xBA14);
     uint256 public constant MAX_KEY_CHUNKS = 96;
 
     bytes public params;
     address public immutable precompile;
     address public immutable partialPrecompile;
     address public immutable dealingPrecompile;
+    address public immutable anonymousPrecompile;
 
     error BadParams();
 
@@ -40,6 +47,7 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
         precompile = precompile_ == address(0) ? BALLOT_PROOF_PRECOMPILE : precompile_;
         partialPrecompile = precompile_ == address(0) ? PARTIAL_PROOF_PRECOMPILE : address(uint160(precompile_) + 1);
         dealingPrecompile = precompile_ == address(0) ? DEALING_JUDGE_PRECOMPILE : address(uint160(precompile_) + 2);
+        anonymousPrecompile = precompile_ == address(0) ? ANONYMOUS_BALLOT_PRECOMPILE : address(uint160(precompile_) + 3);
     }
 
     function supportsDealingJudge() external pure returns (bool) {
@@ -85,6 +93,45 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
         );
         (bool ok, bytes memory out) = partialPrecompile.staticcall(input);
         return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
+    }
+
+    function verifyAnonymousBallot(
+        uint256 electionId,
+        bytes32 nullifier,
+        address[] calldata publicKeyChunks,
+        bytes calldata statement,
+        bytes calldata ciphertext,
+        bytes calldata proof
+    ) external view returns (bool) {
+        uint256 chunks = publicKeyChunks.length;
+        if (
+            electionId > type(uint64).max || chunks == 0 || chunks > MAX_KEY_CHUNKS || statement.length > type(uint16).max
+                || ciphertext.length > type(uint32).max
+        ) return false;
+        bytes memory input = abi.encodePacked(
+            params,
+            uint64(electionId),
+            nullifier,
+            uint8(chunks),
+            _addresses(publicKeyChunks),
+            uint16(statement.length),
+            statement,
+            uint32(ciphertext.length),
+            ciphertext,
+            proof
+        );
+        (bool ok, bytes memory out) = anonymousPrecompile.staticcall(input);
+        return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
+    }
+
+    function _addresses(address[] calldata a) private pure returns (bytes memory addrs) {
+        addrs = new bytes(a.length * 20);
+        for (uint256 i = 0; i < a.length; ++i) {
+            bytes20 x = bytes20(a[i]);
+            assembly ("memory-safe") {
+                mstore(add(add(addrs, 0x20), mul(i, 20)), x)
+            }
+        }
     }
 
     function verifyBallot(

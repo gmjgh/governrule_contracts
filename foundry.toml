@@ -14,7 +14,7 @@ remappings = [
   "forge-std/=lib/forge-std/src/",
 ]
 
-fs_permissions = [{ access = "read-write", path = "./deployments" }]
+fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./test/data" }]
 
 [lint]
 lint_on_build = false

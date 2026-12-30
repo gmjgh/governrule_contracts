@@ -111,7 +111,18 @@ the evidence. Either way the setup ends, because the seed opens every share sent
 keep their channel seed (`newChannelKeys().seed`) until they confirm the key. After voting, k commitments to the sum are
 enough; for each set one present member publishes its partial decryption (`assignSets` says who), and k agreeing
 `submitResult` calls decide the election. A trustee may be in at most 6 sets (for example 2 of 7, 3 of 5 or 6 of 7).
-Details: docs/encrypted-ballot-spec.md, sections 14 to 18; measurements on four validators: docs/network-benchmark.md.
+Details: docs/encrypted-ballot-spec.md, sections 14 to 19; measurements on four validators: docs/network-benchmark.md.
+
+**Anonymous weighted elections.** `AnonymousBallots.createAnonymousElection` creates an election whose ballots hide
+the voter and the voter's weight (spec section 19). Before voting, each eligible voter derives a secret from a wallet
+signature (`anonymousSeedMessage`, `anonymousSeedFromSignature`) and registers `anonymousLeaf(seed)` through the
+relayer (`/typed-data/anonymous-registration`, then `/relay/forward`); the contract puts it in the Merkle tree of the
+voter's weight class (all voters with the same points). During voting the device reads the classes and its class's
+leaves (`/encrypted-elections/:id/anonymous` and `.../classes/:class/leaves`), proves its ballot with
+`castAnonymousBallot` (about 13 s in WebAssembly) and posts it to `/relay/anonymous-ballot`, which checks the proof and
+submits it without any signature: the chain sees only a nullifier. The key has one slot more than there are
+candidates, and the decrypted last slot is the turnout in points. On Universitas the precompiles at 0xBA14 and 0xBA15
+check the proofs and hash the trees.
 
 **Proven partial decryptions.** Before any trustee confirms the key, the organiser calls `registerKeyShares` with the
 hash of every key share's public half (one per trustee when all decrypt, one per set with k of m). After voting each
@@ -198,6 +209,6 @@ through the forwarder), chat harness (against a fake OpenAI-compatible model) an
 ## Not done yet
 
 - The Diia adapter (needs partner credentials). Email sign-in uses links only, by decision: no passwords are stored.
-- Private weights, proofs for hybrid ballots, and a lattice-estimator check of the parameters; see
-  docs/encrypted-ballot-spec.md, sections 13.6 and 15.6.
+- Proofs for hybrid ballots, and a lattice-estimator check of the parameters; see docs/encrypted-ballot-spec.md,
+  sections 13.6, 15.6 and 19.5.
 - Streaming chat replies and conversation history storage (history stays in the browser).
