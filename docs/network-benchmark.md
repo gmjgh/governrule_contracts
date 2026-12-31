@@ -64,7 +64,7 @@ decryption's at `0xBA12`. Proving ran in WebAssembly on one core of the runner.
 The election was decided with totals 325,000 and 350,000 points and a turnout of 675,000, as `/verify` recomputed
 from the chain. At about 20 million gas a ballot, the relayer's quota allows about 3 anonymous ballots per block and
 about 100 per epoch, so a large anonymous election needs its own quota: 9,200 voters would need about 184 billion gas,
-which is about 31 minutes of full 100-million-gas blocks.
+which is about an hour of full 100-million-gas blocks (1,840 blocks at 2 s).
 
 ## Validators stopping
 
