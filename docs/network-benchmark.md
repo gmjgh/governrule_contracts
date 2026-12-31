@@ -48,6 +48,24 @@ The election was decided with totals 325,000 and 350,000 points, as `/verify` re
 default limit of 128 KiB per pooled transaction refused every proven ballot in the first run; the validators now run
 with `--tx-pool-max-tx-bytes=4194304`.
 
+## An anonymous election (hidden voter weights, spec section 19; December 31, 2026)
+
+Four voters registered in three weight classes through the relayer, with the Poseidon2 precompile at `0xBA15`
+hashing their tree paths; each anonymous ballot's proof was checked by the precompile at `0xBA14` and each partial
+decryption's at `0xBA12`. Proving ran in WebAssembly on one core of the runner.
+
+| Step | Time | Gas | Size |
+| --- | --- | --- | --- |
+| Register a voter (relayed) | | 0.30 to 0.68 million | |
+| Prove an anonymous ballot (voter's device) | 10.5 to 11.7 s | | ballot 32,857 B, proof about 320 KB |
+| Relay an anonymous ballot until it is in a block | 5.2 to 5.4 s | 19.7 to 19.8 million | |
+| Publish a proven partial decryption (3 slots) | | 44.2 million | |
+
+The election was decided with totals 325,000 and 350,000 points and a turnout of 675,000, as `/verify` recomputed
+from the chain. At about 20 million gas a ballot, the relayer's quota allows about 3 anonymous ballots per block and
+about 100 per epoch, so a large anonymous election needs its own quota: 9,200 voters would need about 184 billion gas,
+which is about 31 minutes of full 100-million-gas blocks.
+
 ## Validators stopping
 
 | Situation | Blocks in 30 s |

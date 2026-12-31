@@ -745,6 +745,14 @@ Registration costs about 520,000 gas where the chain has no Poseidon2 precompile
 noise improves: the sum is no longer weighted, so its noise grows with the number of ballots, not with their weights
 (section 13.5's worry about small committees goes away for anonymous elections).
 
+On the 4-validator Universitas network (December 31, 2026, both precompiles live; details in
+`docs/network-benchmark.md`) an anonymous election of 4 voters in 3 classes was decided with the expected totals and
+turnout. Registration cost 0.30 to 0.68 million gas (more for a class's first voter, who starts its tree), an
+anonymous ballot 19.7 to 19.8 million gas (the same as a public-weight proven ballot), and each proven partial
+decryption 44.2 million gas for the three slots. The relayer's quota (60 million gas per block, 2 billion per epoch)
+therefore lets through about 3 anonymous ballots per block and about 100 per epoch: an election with thousands of
+anonymous voters needs a quota of its own, decided by vote, of about 20 million gas per expected ballot.
+
 ### 19.5 What it does not hide, and what stays open
 
 - **Who registered** is public, as is each class's size. That is the point (anyone can check the classes), but a
