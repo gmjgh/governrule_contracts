@@ -514,8 +514,39 @@ export class UniversitasClient {
         return { index: i, root, size: Number(size), points };
       }),
     );
-    const statement: AnonymousStatement = { roots: classes.map((c) => c.root), points: classes.map((c) => c.points) };
+    const candidates = (await this.read<readonly Address[]>(this.deployment.encryptedElections, EncryptedElectionAbi, "candidatesOf", [electionId])).length;
+    const statement: AnonymousStatement = { roots: classes.map((c) => c.root), points: classes.map((c) => c.points), candidates, seq: 0 };
     return { classes, statement, encoded: await this.read<Hex>(a, AnonymousBallotsAbi, "statementOf", [electionId]) };
+  }
+
+  /**
+   * The statement a ballot with this nullifier is proved against now: the classes, the candidates and how many
+   * ballots the chain already holds for the nullifier. Read it just before proving; if another ballot for the same
+   * nullifier lands first, the proof no longer fits and the ballot is refused (prove again).
+   */
+  async anonymousBallotStatement(electionId: bigint, nullifier: Hex) {
+    const a = this.requireAnonymous();
+    const [st, seq] = await Promise.all([this.anonymousStatement(electionId), this.read<bigint>(a, AnonymousBallotsAbi, "ballotsCastWith", [electionId, nullifier])]);
+    return { ...st, statement: { ...st.statement, seq: Number(seq) } };
+  }
+
+  /**
+   * Every class's leaves, in order. A voter's device should fetch these rather than only its own class's, so that
+   * whoever serves the request does not learn the class.
+   */
+  async anonymousAllClassLeaves(electionId: bigint): Promise<Hex[][]> {
+    const a = this.requireAnonymous();
+    const n = Number(await this.read<bigint>(a, AnonymousBallotsAbi, "classCount", [electionId]));
+    const logs = (await this.publicClient.getContractEvents({
+      address: a, abi: AnonymousBallotsAbi, eventName: "VoterRegistered", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock),
+    } as never)) as unknown as { args: Record<string, any> }[];
+    const out: Hex[][] = Array.from({ length: n }, () => []);
+    for (const l of logs) {
+      const c = out[Number(l.args.class)];
+      if (!c || Number(l.args.index) !== c.length) throw new Error("the class's registrations are out of order in the log");
+      c.push(l.args.leaf as Hex);
+    }
+    return out;
   }
 
   /** The leaves registered in one class, in order (from the log, each checked against its index). */
@@ -550,16 +581,36 @@ export class UniversitasClient {
     return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "castAnonymousBallot", args: [electionId, ballot, nullifier, proof] });
   }
 
+  /**
+   * Every ballot cast, grouped by nullifier in the order the chain took them: a ballot's position is the `seq` its
+   * proof was made for. With an on-chain verifier each was checked when cast; without one, `proof` is the proof
+   * logged in the same transaction (null if none).
+   */
+  async anonymousBallotsByNullifier(electionId: bigint) {
+    const a = this.requireAnonymous();
+    const from = BigInt(this.deployment.deployedAtBlock);
+    type Log = { args: Record<string, any>; transactionHash: Hex; logIndex: number };
+    const [casts, proofs] = (await Promise.all([
+      this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotCast", args: { electionId }, fromBlock: from } as never),
+      this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotProof", args: { electionId }, fromBlock: from } as never),
+    ])) as unknown as [Log[], Log[]];
+    const proofIn = new Map(proofs.map((l) => [`${l.transactionHash}:${(l.args.nullifier as string).toLowerCase()}:${l.args.ballotHash}`, l.args.proof as Hex]));
+    const by = new Map<string, { nullifier: Hex; ballotHash: Hex; ballot: Hex; seq: number; proof: Hex | null }[]>();
+    for (const l of casts) {
+      const k = (l.args.nullifier as string).toLowerCase();
+      const list = by.get(k) ?? [];
+      list.push({ nullifier: l.args.nullifier, ballotHash: l.args.ballotHash, ballot: l.args.ballot, seq: list.length, proof: proofIn.get(`${l.transactionHash}:${k}:${l.args.ballotHash}`) ?? null });
+      by.set(k, list);
+    }
+    return by;
+  }
+
   /** The latest ballot per nullifier, from the log and checked against the hash the contract counts. */
   async countedAnonymousBallots(electionId: bigint) {
     const a = this.requireAnonymous();
-    const logs = (await this.publicClient.getContractEvents({
-      address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotCast", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock),
-    } as never)) as unknown as { args: Record<string, any> }[];
-    const latest = new Map<string, { nullifier: Hex; ballotHash: Hex; ballot: Hex }>();
-    for (const l of logs) latest.set((l.args.nullifier as string).toLowerCase(), { nullifier: l.args.nullifier, ballotHash: l.args.ballotHash, ballot: l.args.ballot });
     const out = [];
-    for (const b of latest.values()) {
+    for (const list of (await this.anonymousBallotsByNullifier(electionId)).values()) {
+      const b = list[list.length - 1];
       const counted = await this.read<Hex>(a, AnonymousBallotsAbi, "ballotHashOf", [electionId, b.nullifier]);
       if (counted === b.ballotHash) out.push(b);
     }
@@ -738,12 +789,12 @@ export class UniversitasClient {
    */
   async anonymousElectionSum(electionId: bigint) {
     const ee = this.deployment.encryptedElections;
-    const [e, ballots, verifier] = await Promise.all([
-      this.encryptedElection(electionId),
-      this.countedAnonymousBallots(electionId),
-      this.read<Address>(ee, EncryptedElectionAbi, "verifierOf", [electionId]),
-    ]);
+    const [e, verifier] = await Promise.all([this.encryptedElection(electionId), this.read<Address>(ee, EncryptedElectionAbi, "verifierOf", [electionId])]);
     const onChain = verifier !== ZERO;
+    // With an on-chain verifier every logged ballot was checked when cast, so the latest per nullifier counts.
+    // Without one, anyone can log anything under any nullifier, so the latest ballot whose own proof checks out
+    // (for the position it was cast at) counts instead; junk logged later does not displace it.
+    const ballots = onChain ? await this.countedAnonymousBallots(electionId) : [...(await this.anonymousBallotsByNullifier(electionId)).values()].flat();
     const slots = e.candidates.length + 1;
     const excluded: { nullifier: Hex; reason: string }[] = [];
     let counted = ballots.filter((b) => {
@@ -754,23 +805,24 @@ export class UniversitasClient {
     let proofsChecked: boolean = onChain;
     if (!onChain) {
       if (pqStarkReady()) {
-        const a = this.requireAnonymous();
-        const [key, st, proofLogs] = await Promise.all([
-          this.encryptedElectionPublicKey(electionId),
-          this.anonymousStatement(electionId),
-          this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "AnonymousBallotProof", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock) } as never) as unknown as Promise<{ args: Record<string, any> }[]>,
-        ]);
+        const [key, st] = await Promise.all([this.encryptedElectionPublicKey(electionId), this.anonymousStatement(electionId)]);
         if (!key) throw new Error("the election's public key is not in the log");
-        const proofOf = new Map(proofLogs.map((l) => [`${(l.args.nullifier as string).toLowerCase()}:${l.args.ballotHash}`, l.args.proof as Hex]));
-        const wellFormed = counted;
-        counted = [];
-        for (const b of wellFormed) {
-          const proof = proofOf.get(`${b.nullifier.toLowerCase()}:${b.ballotHash}`);
-          const why = proof ? pqVerifyAnonymousBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(proof), electionId, b.nullifier, st.statement) : "no proof";
-          if (why === null) counted.push(b);
-          else excluded.push({ nullifier: b.nullifier, reason: why });
+        const latestValid = new Map<string, (typeof counted)[number]>();
+        for (const b of counted) {
+          const k = b.nullifier.toLowerCase();
+          const why = b.proof ? pqVerifyAnonymousBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(b.proof), electionId, b.nullifier, { ...st.statement, seq: b.seq }) : "no proof";
+          if (why === null) {
+            const prev = latestValid.get(k);
+            if (!prev || prev.seq < b.seq) latestValid.set(k, b);
+          } else excluded.push({ nullifier: b.nullifier, reason: why });
         }
+        counted = [...latestValid.values()];
         proofsChecked = true;
+      } else {
+        // proofs cannot be checked here: count the latest ballot per nullifier, and say so (proofsChecked false)
+        const latest = new Map<string, (typeof counted)[number]>();
+        for (const b of counted) latest.set(b.nullifier.toLowerCase(), b);
+        counted = [...latest.values()];
       }
     }
     const sum = pqEncryptedSum(e.scheme.name, counted.map((b) => ({ ballot: pqFromHex(b.ballot), weight: 1n })));

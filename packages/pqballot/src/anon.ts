@@ -19,10 +19,17 @@ import { fromHex, hex } from "./container.js";
 export const ANON_TREE_DEPTH = 16;
 export const MAX_WEIGHT_CLASSES = 8;
 
-/** The election's public classes: each tree's root (32 bytes) and points per voter. */
+/**
+ * What a ballot is proved against: the election's public classes (each tree's root and points per voter), the
+ * number of candidates (the key has one slot more, the turnout) and `seq`, how many ballots the chain already holds
+ * for the ballot's nullifier. Binding `seq` stops anyone replaying a voter's older ballot over a re-vote; read it
+ * from the chain just before proving (AnonymousBallots.ballotStatementOf, or the SDK's anonymousBallotStatement).
+ */
 export interface AnonymousStatement {
   roots: (Uint8Array | string)[];
   points: bigint[];
+  candidates: number;
+  seq: number;
 }
 
 const bytes32 = (b: Uint8Array | string) => {
@@ -32,12 +39,14 @@ const bytes32 = (b: Uint8Array | string) => {
 };
 
 /**
- * The voter's secret seed for one election, derived from a signature their wallet makes over a fixed message
- * (deterministic signatures give the same seed on every device), or 32 random bytes the device keeps.
+ * The voter's secret seed for one election, derived from their wallet's signature over anonymousSeedTypedData, or
+ * 32 random bytes the device keeps. The wallet must sign deterministically (RFC 6979, as ordinary software and
+ * hardware wallets do): a wallet whose signatures differ each time, such as a smart-contract or MPC wallet, would
+ * give a new seed and so a leaf it can no longer prove; such voters keep a random seed on their device instead.
  */
 export function anonymousSeedFromSignature(signature: Uint8Array | string, electionId: bigint) {
   const sig = typeof signature === "string" ? fromHex(signature) : signature;
-  const label = new TextEncoder().encode(`universitas-anon-seed-v1:${electionId}`);
+  const label = new TextEncoder().encode(`universitas-anon-seed-v2:${electionId}`);
   const input = new Uint8Array(label.length + sig.length);
   input.set(label);
   input.set(sig, label.length);
@@ -48,9 +57,18 @@ export function newAnonymousSeed() {
   return randomBytes(32);
 }
 
-/** The text the wallet signs to derive the seed. Never sign it on a site you do not trust. */
-export function anonymousSeedMessage(electionId: bigint, electionAddress: string) {
-  return `Universitas anonymous voting key for election ${electionId} at ${electionAddress.toLowerCase()}. Signing this does not vote or send anything.`;
+/**
+ * The EIP-712 request the wallet signs to derive the seed: bound to the chain, the AnonymousBallots contract and the
+ * election, and shown by the wallet as structured data, not as a plain message a site could ask for under a pretext.
+ * The signature is the voter's voting secret: whoever gets it can see and replace their ballot.
+ */
+export function anonymousSeedTypedData(chainId: number | bigint, anonymousBallots: string, electionId: bigint) {
+  return {
+    domain: { name: "Universitas anonymous voting", version: "2", chainId: BigInt(chainId), verifyingContract: anonymousBallots as `0x${string}` },
+    types: { AnonymousVotingKey: [{ name: "electionId", type: "uint256" }, { name: "purpose", type: "string" }] },
+    primaryType: "AnonymousVotingKey" as const,
+    message: { electionId, purpose: "Derive my anonymous voting key. This does not vote or send anything." },
+  };
 }
 
 /** The leaf to register (bytes32). */
@@ -80,7 +98,9 @@ export function classRoot(leaves: readonly (Uint8Array | string)[]): `0x${string
 export function encodeStatement(s: AnonymousStatement) {
   const g = s.roots.length;
   if (g === 0 || g > MAX_WEIGHT_CLASSES || s.points.length !== g) throw new Error("an election has 1 to 8 classes");
-  const out = new Uint8Array(1 + 36 * g);
+  if (!Number.isInteger(s.candidates) || s.candidates < 1 || s.candidates > 64) throw new Error("an election has 1 to 64 candidates");
+  if (!Number.isInteger(s.seq) || s.seq < 0 || s.seq > 0xffffffff) throw new Error("seq is a ballot count");
+  const out = new Uint8Array(1 + 36 * g + 5);
   out[0] = g;
   s.roots.forEach((r, i) => out.set(bytes32(r), 1 + 32 * i));
   const dv = new DataView(out.buffer);
@@ -88,6 +108,8 @@ export function encodeStatement(s: AnonymousStatement) {
     if (p <= 0n || p >= 1n << 20n) throw new Error("class points must be between 1 and 2^20 - 1");
     dv.setUint32(1 + 32 * g + 4 * i, Number(p), false);
   });
+  out[1 + 36 * g] = s.candidates;
+  dv.setUint32(1 + 36 * g + 1, s.seq, false);
   return out;
 }
 

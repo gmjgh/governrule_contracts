@@ -38,7 +38,7 @@ describe("anonymous weighted ballots", () => {
     const key = s.keygenShare(s.newSetup(), 3); // two candidates and the turnout slot
     const classes = [[1, 2], [3, 4, 5]];
     const leaves = classes.map((c) => c.map((i) => anonymousLeaf(seed(i))));
-    const statement: AnonymousStatement = { roots: leaves.map((l) => classRoot(l)), points: [400_000n, 50_000n] };
+    const statement: AnonymousStatement = { roots: leaves.map((l) => classRoot(l)), points: [400_000n, 50_000n], candidates: 2, seq: 0 };
 
     const a = castAnonymousBallot(s.id, key.public, 0, 9n, seed(2), 0, leaves[0], statement);
     const b = castAnonymousBallot(s.id, key.public, 1, 9n, seed(4), 1, leaves[1], statement);
@@ -51,6 +51,9 @@ describe("anonymous weighted ballots", () => {
     const unproven = castBallot(s, key.public, 3, 1);
     expect(verifyAnonymousBallotProof(key.public, unproven, a.proof, 9n, a.nullifier, statement)).toMatch(/invalid proof/);
     expect(() => castAnonymousBallot(s.id, key.public, 0, 9n, seed(9), 0, leaves[0], statement)).toThrow(/not registered/);
+    // proved as the nullifier's first ballot: no longer valid once the chain holds one (no replay over a re-vote)
+    expect(verifyAnonymousBallotProof(key.public, a.ballot, a.proof, 9n, a.nullifier, { ...statement, seq: 1 })).toMatch(/invalid proof/);
+    expect(verifyAnonymousBallotProof(key.public, a.ballot, a.proof, 9n, a.nullifier, { ...statement, candidates: 3 })).not.toBeNull();
 
     const sum = encryptedSum(s.id, [a, b, c].map((x) => ({ ballot: x.ballot, weight: 1n })));
     const r = decryptAnonymousResult(s.id, sum, [s.partialDecrypt(key.secret, sum)], 2n * 400_000n + 3n * 50_000n);
@@ -65,7 +68,7 @@ describe("anonymous weighted ballots", () => {
     const s = schemes.n4096goldilocks;
     const key = s.keygenShare(s.newSetup(), 3);
     const leaves = Array.from({ length: 2000 }, (_, i) => anonymousLeaf(seed(i % 250 + 1).map((x, j) => (j === 0 ? x ^ (i >> 8) : x))));
-    const statement: AnonymousStatement = { roots: [classRoot(leaves)], points: [400n] };
+    const statement: AnonymousStatement = { roots: [classRoot(leaves)], points: [400n], candidates: 2, seq: 0 };
     const voterSeed = seed(7).map((x, j) => (j === 0 ? x ^ 0 : x));
     const t0 = performance.now();
     const a = castAnonymousBallot(s.id, key.public, 1, 3n, voterSeed, 0, leaves, statement);

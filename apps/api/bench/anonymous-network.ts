@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { AnonymousBallotsAbi, EncryptedElectionAbi, University, UniversitasClient, parseDeployment, universitasChain } from "@universitas/sdk";
-import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedMessage, castAnonymousBallot, getScheme, hex, fromHex, initStark, initWasm, provePartialDecryption } from "@universitas/pqballot";
+import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, castAnonymousBallot, getScheme, hex, fromHex, initStark, initWasm, provePartialDecryption } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 
@@ -79,7 +79,7 @@ async function main() {
   };
   const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
   const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
-  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Network benchmark (anonymous, proven)", ""]);
+  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Network benchmark (anonymous, proven)", "", []]);
   const id = BigInt((await get("/encrypted-elections")).items[0].id);
   await send(ADMIN, "publishPublicKey", [id, hex(publicKey)]);
   for (const data of client.storePublicKeyCalldatas(id, hex(publicKey))) {
@@ -94,7 +94,7 @@ async function main() {
   const registrations = [];
   for (const v of VOTERS) {
     const voter = privateKeyToAccount(v.key);
-    const seed = anonymousSeedFromSignature(await voter.signMessage({ message: anonymousSeedMessage(id, deployment.anonymousBallots) }), id);
+    const seed = anonymousSeedFromSignature(await voter.signTypedData(anonymousSeedTypedData(deployment.chainId, deployment.anonymousBallots, id)), id);
     seeds.set(voter.address, seed);
     const typed = await (await post("/typed-data/anonymous-registration", { electionId: Number(id), voter: voter.address, leaf: anonymousLeaf(seed) })).json() as any;
     const m = typed.message;

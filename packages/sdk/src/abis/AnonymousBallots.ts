@@ -99,6 +99,30 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "function",
+    "name": "ballotStatementOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nullifier",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "ballotsCastWith",
     "inputs": [
       {
@@ -306,6 +330,11 @@ export const AnonymousBallotsAbi = [
         "name": "publicKeyURI",
         "type": "string",
         "internalType": "string"
+      },
+      {
+        "name": "classPoints",
+        "type": "uint32[]",
+        "internalType": "uint32[]"
       }
     ],
     "outputs": [
@@ -326,6 +355,25 @@ export const AnonymousBallotsAbi = [
         "name": "",
         "type": "address",
         "internalType": "contract EncryptedElection"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "fixedClasses",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -626,6 +674,11 @@ export const AnonymousBallotsAbi = [
   {
     "type": "error",
     "name": "KeyNotConfirmed",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoClassForPoints",
     "inputs": []
   },
   {

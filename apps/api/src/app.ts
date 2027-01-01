@@ -232,7 +232,7 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
     await starkReady;
     const key = await client.encryptedElectionPublicKey(b.electionId);
     if (!key) return c.json({ error: "the election's public key is not published yet" }, 400);
-    const { statement } = await client.anonymousStatement(b.electionId);
+    const { statement } = await client.anonymousBallotStatement(b.electionId, b.nullifier as Hex);
     const reason = verifyAnonymousBallotProof(pqFromHex(key), pqFromHex(b.ballot), pqFromHex(b.proof), b.electionId, b.nullifier, statement);
     if (reason) return c.json({ error: `invalid ballot proof: ${reason}` }, 400);
     const ballot = { electionId: b.electionId, ballot: b.ballot as Hex, nullifier: b.nullifier as Hex, proof: b.proof as Hex };
@@ -370,6 +370,13 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   }
   // anonymous (hidden-weight) elections: the classes and their leaves, which a voter's device needs to prove a ballot
   app.get("/encrypted-elections/:id/anonymous", async (c) => json(c, await client.anonymousStatement(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))))));
+  // every class's leaves at once: a device that finds its own leaf there tells this server nothing about its class
+  app.get("/encrypted-elections/:id/anonymous/leaves", async (c) => json(c, { classes: await client.anonymousAllClassLeaves(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id")))) }));
+  // what a ballot for this nullifier is proved against now (the classes, the candidates and the ballot count)
+  app.get("/encrypted-elections/:id/anonymous/ballot-statement/:nullifier", async (c) => {
+    const id = BigInt(z.coerce.number().int().min(1).parse(c.req.param("id")));
+    return json(c, await client.anonymousBallotStatement(id, hex32.parse(c.req.param("nullifier")) as Hex));
+  });
   app.get("/encrypted-elections/:id/anonymous/classes/:class/leaves", async (c) => {
     const id = BigInt(z.coerce.number().int().min(1).parse(c.req.param("id")));
     const cls = z.coerce.number().int().min(0).max(7).parse(c.req.param("class"));

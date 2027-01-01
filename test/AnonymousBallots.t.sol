@@ -130,7 +130,7 @@ contract AnonymousBallotsTest is UniversityFixture {
             threshold: 0
         });
         vm.prank(admin);
-        id = anon.createAnonymousElection(c, cands, trustees, "Rector election, secret weights", "ipfs://key");
+        id = anon.createAnonymousElection(c, cands, trustees, "Rector election, secret weights", "ipfs://key", new uint32[](0));
     }
 
     function _leaves() internal view returns (bytes32[] memory) {
@@ -219,7 +219,7 @@ contract AnonymousBallotsTest is UniversityFixture {
             threshold: 0
         });
         vm.prank(admin);
-        uint256 id = fast.createAnonymousElection(c, cands, trustees, "t", "u");
+        uint256 id = fast.createAnonymousElection(c, cands, trustees, "t", "u", new uint32[](0));
         bytes32[] memory l = _leaves();
         vm.prank(a1);
         fast.register(id, l[0]);
@@ -233,7 +233,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         EncryptedElection.Config memory c;
         vm.prank(a1);
         vm.expectRevert(AnonymousBallots.NotOrganiser.selector);
-        anon.createAnonymousElection(c, cands, trustees, "", "");
+        anon.createAnonymousElection(c, cands, trustees, "", "", new uint32[](0));
         uint256 id = _create(uint64(vm.getBlockTimestamp() + 1 days));
         AnonymousBallots other = new AnonymousBallots(elections, address(0), address(0));
         bytes32 role = elections.ANONYMOUS_ROLE();
@@ -272,7 +272,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         address[] memory chunks = elections.publicKeyChunksOf(id);
         bytes memory addrs;
         for (uint256 i = 0; i < chunks.length; ++i) addrs = bytes.concat(addrs, bytes20(chunks[i]));
-        bytes memory st = anon.statementOf(id);
+        bytes memory st = anon.ballotStatementOf(id, nullifier);
         bytes memory input = abi.encodePacked(
             params, uint64(id), nullifier, uint8(chunks.length), addrs, uint16(st.length), st, uint32(ct.length), ct
         );
@@ -299,6 +299,70 @@ contract AnonymousBallotsTest is UniversityFixture {
         vm.prank(a1);
         vm.expectRevert(EncryptedElection.WrongScheme.selector);
         elections.castBallot(id, _envelope("x"), "");
+    }
+
+    function test_an_old_ballot_cannot_be_replayed_over_a_revote() public {
+        uint256 id = _ready();
+        bytes32 n1 = bytes32(uint256(1));
+        bytes memory first = _proofFor(id, n1, "ballot one");
+        anon.castAnonymousBallot(id, _envelope("ballot one"), n1, first);
+        assertEq(uint8(anon.ballotStatementOf(id, n1)[anon.ballotStatementOf(id, n1).length - 1]), 1);
+        _cast(id, n1, "ballot two");
+        // the first ballot and its proof, copied from the log, were made for an empty count
+        vm.expectRevert(AnonymousBallots.InvalidProof.selector);
+        anon.castAnonymousBallot(id, _envelope("ballot one"), n1, first);
+        assertEq(anon.ballotHashOf(id, n1), keccak256(_envelope("ballot two")));
+        assertEq(anon.ballotsCastWith(id, n1), 2);
+    }
+
+    function test_fixed_classes_refuse_other_points() public {
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256(KEY),
+            start: uint64(vm.getBlockTimestamp() + 1 days),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1_000_000,
+            threshold: 0
+        });
+        uint32[] memory points = new uint32[](2);
+        points[0] = 75_000;
+        points[1] = 250_000;
+        vm.prank(admin);
+        uint256 id = anon.createAnonymousElection(c, cands, trustees, "fixed", "", points);
+        assertTrue(anon.fixedClasses(id));
+        assertEq(anon.classCount(id), 2);
+        (bytes32 root, uint256 size, uint256 p0) = anon.classOf(id, 0);
+        assertEq(root, Poseidon2Goldilocks.zero(16));
+        assertEq(size, 0);
+        assertEq(p0, 75_000);
+        uint32[] memory twice = new uint32[](2);
+        twice[0] = 75_000;
+        twice[1] = 75_000;
+        vm.prank(admin);
+        vm.expectRevert(AnonymousBallots.InvalidConfig.selector);
+        anon.createAnonymousElection(c, cands, trustees, "twice", "", twice);
+        _registerFixed(id);
+    }
+
+    function _registerFixed(uint256 id) internal {
+        bytes32[] memory leaves = _leaves();
+        bool refused;
+        bool registered;
+        address[5] memory voters = [a1, a2, a3, s1, st1];
+        for (uint256 i = 0; i < voters.length; ++i) {
+            vm.prank(voters[i]);
+            try anon.register(id, leaves[i]) {
+                registered = true;
+            } catch (bytes memory err) {
+                assertEq(bytes4(err), AnonymousBallots.NoClassForPoints.selector);
+                refused = true;
+            }
+        }
+        assertTrue(registered && refused, "the 100,000-point class was not declared");
     }
 
     function _decrypt(uint256 id) internal {

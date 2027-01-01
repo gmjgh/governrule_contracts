@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { AnonymousBallotsAbi, EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedMessage, castAnonymousBallot, getScheme, hex, fromHex, initStark, provePartialDecryption } from "@universitas/pqballot";
+import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, anonymousNullifier, castAnonymousBallot, getScheme, hex, fromHex, initStark, provePartialDecryption } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -69,7 +69,7 @@ suite("anonymous weighted election on devnet", () => {
     };
     const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
     const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
-    await send(ADMIN, anonAddress, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Rector election with secret weights (demo)", ""]);
+    await send(ADMIN, anonAddress, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Rector election with secret weights (demo)", "", [250_000, 100_000, 75_000]]);
     const id = Number((await get("/encrypted-elections")).items[0].id);
     expect((await get(`/encrypted-elections/${id}`)).anonymous).toBe(true);
     await ee(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
@@ -79,7 +79,7 @@ suite("anonymous weighted election on devnet", () => {
     const seeds = new Map<string, Uint8Array>();
     for (const v of VOTERS) {
       const voter = privateKeyToAccount(v.key);
-      const signature = await voter.signMessage({ message: anonymousSeedMessage(BigInt(id), anonAddress) });
+      const signature = await voter.signTypedData(anonymousSeedTypedData(deployment.chainId, anonAddress, BigInt(id)));
       const seed = anonymousSeedFromSignature(signature, BigInt(id));
       seeds.set(voter.address, seed);
       const typed = await (await post("/typed-data/anonymous-registration", { electionId: id, voter: voter.address, leaf: anonymousLeaf(seed) })).json() as any;
@@ -99,12 +99,17 @@ suite("anonymous weighted election on devnet", () => {
     // 3. voters prove on their own device; the relayer submits, and the chain sees no voter
     const key = fromHex((await get(`/encrypted-elections/${id}/public-key`)).publicKey);
     const ballotOf = async (address: string, choice: number) => {
-      const reg = await get(`/encrypted-elections/${id}/anonymous/registrations/${address}`);
-      const leaves = (await get(`/encrypted-elections/${id}/anonymous/classes/${reg.classIndex}/leaves`)).leaves;
-      const statement = { roots: st.classes.map((c: any) => c.root), points: st.classes.map((c: any) => BigInt(c.points)) };
-      return castAnonymousBallot(SCHEME, key, choice, BigInt(id), seeds.get(address)!, reg.classIndex, leaves, statement);
+      // the device fetches every class's leaves and finds its own, so the server does not learn its class
+      const seed = seeds.get(address)!;
+      const all: string[][] = (await get(`/encrypted-elections/${id}/anonymous/leaves`)).classes;
+      const mine = anonymousLeaf(seed).toLowerCase();
+      const classIndex = all.findIndex((l) => l.some((x) => x.toLowerCase() === mine));
+      const s = (await get(`/encrypted-elections/${id}/anonymous/ballot-statement/${anonymousNullifier(seed, BigInt(id))}`)).statement;
+      const statement = { roots: s.roots, points: s.points.map(BigInt), candidates: s.candidates, seq: s.seq };
+      return castAnonymousBallot(SCHEME, key, choice, BigInt(id), seed, classIndex, all[classIndex], statement);
     };
     const relay = (b: { ballot: Uint8Array; nullifier: string; proof: Uint8Array }) => post("/relay/anonymous-ballot", { electionId: id, ballot: hex(b.ballot), nullifier: b.nullifier, proof: hex(b.proof) });
+    let studentFirst: Awaited<ReturnType<typeof ballotOf>> | undefined;
     for (const v of VOTERS) {
       const b = await ballotOf(privateKeyToAccount(v.key).address, v.choice);
       if (v === VOTERS[0]) {
@@ -113,9 +118,16 @@ suite("anonymous weighted election on devnet", () => {
         expect(((await forged.json()) as any).error).toMatch(/invalid ballot proof/);
       }
       expect((await relay(b)).status).toBe(200);
+      if (v === VOTERS[3]) studentFirst = b;
     }
     // the student changes their mind: the second ballot has the same nullifier and replaces the first
-    expect((await relay(await ballotOf(privateKeyToAccount(VOTERS[3].key).address, 1))).status).toBe(200);
+    const student = privateKeyToAccount(VOTERS[3].key).address;
+    const first = studentFirst!;
+    expect((await relay(await ballotOf(student, 1))).status).toBe(200);
+    // nobody can replay the student's first ballot over the new one: its proof was made for an empty count
+    const replay = await relay(first);
+    expect(replay.status).toBe(400);
+    expect(((await replay.json()) as any).error).toMatch(/invalid ballot proof/);
     // the public-weight path is closed for this election
     await expect(wallet(VOTERS[0].key).writeContract({ address: deployment.encryptedElections as Hex, abi: EncryptedElectionAbi, functionName: "castBallot", args: [BigInt(id), "0x00", "0x"] } as never)).rejects.toThrow();
 

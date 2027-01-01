@@ -48,6 +48,7 @@ contract AnonymousBallots is ERC2771Context {
     mapping(uint256 electionId => mapping(bytes32 nullifier => bytes32 ballotHash)) public ballotHashOf;
     mapping(uint256 electionId => mapping(bytes32 nullifier => uint256)) public ballotsCastWith;
     mapping(uint256 electionId => uint256) public nullifierCount;
+    mapping(uint256 electionId => bool) public fixedClasses;
 
     event AnonymousElectionCreated(uint256 indexed electionId, address indexed organiser);
     /// @notice A registration: with the earlier ones of the same class, enough to rebuild that class's tree.
@@ -73,6 +74,7 @@ contract AnonymousBallots is ERC2771Context {
     error PublicKeyNotStored();
     error InvalidProof();
     error TooManyBallots();
+    error NoClassForPoints();
 
     constructor(EncryptedElection elections_, address forwarder, address poseidon2_) ERC2771Context(forwarder) {
         elections = elections_;
@@ -82,17 +84,32 @@ contract AnonymousBallots is ERC2771Context {
     /// @notice Creates an anonymous election in EncryptedElection (this contract must hold its ORGANISER_ROLE and
     /// ANONYMOUS_ROLE; the caller must hold ORGANISER_ROLE there). The trustees' joint key needs one slot more than
     /// there are candidates: the last is the turnout.
+    /// @param classPoints the weight classes, fixed in this order before anyone registers (1 to MAX_CLASSES distinct
+    /// points values, as the electorate's snapshot gives them). A voter whose points are not among them cannot
+    /// register, so the organiser sees a missing class before voting rather than a voter finding it. Empty: classes
+    /// open in registration order as voters arrive, at most MAX_CLASSES of them (test setups only).
     function createAnonymousElection(
         EncryptedElection.Config calldata config,
         address[] calldata candidates,
         address[] calldata trustees,
         string calldata title,
-        string calldata publicKeyURI
+        string calldata publicKeyURI,
+        uint32[] calldata classPoints
     ) external returns (uint256 electionId) {
         if (!elections.hasRole(elections.ORGANISER_ROLE(), _msgSender())) revert NotOrganiser();
-        if (config.precision > MAX_PRECISION) revert InvalidConfig();
+        if (config.precision > MAX_PRECISION || classPoints.length > MAX_CLASSES) revert InvalidConfig();
         electionId = elections.createElection(config, candidates, trustees, title, publicKeyURI);
         elections.addAnonymousPoints(electionId, 0, 0);
+        Tree[] storage classes = _classes[electionId];
+        for (uint256 i = 0; i < classPoints.length; ++i) {
+            uint256 points = classPoints[i];
+            if (points == 0 || points > config.precision || classOfPoints[electionId][points] != 0) revert InvalidConfig();
+            classes.push();
+            classes[i].points = uint32(points);
+            classes[i].root = Poseidon2Goldilocks.zero(DEPTH);
+            classOfPoints[electionId][points] = i + 1;
+        }
+        fixedClasses[electionId] = classPoints.length != 0;
         emit AnonymousElectionCreated(electionId, _msgSender());
     }
 
@@ -111,6 +128,7 @@ contract AnonymousBallots is ERC2771Context {
         uint256 c = classOfPoints[electionId][points];
         Tree[] storage classes = _classes[electionId];
         if (c == 0) {
+            if (fixedClasses[electionId]) revert NoClassForPoints();
             if (classes.length == MAX_CLASSES) revert TooManyClasses();
             classes.push();
             c = classes.length;
@@ -144,7 +162,9 @@ contract AnonymousBallots is ERC2771Context {
         if (el.ballotSchemeId(ballot) != e.config.schemeId) revert WrongScheme();
         if (el.keyConfirmations(electionId) != el.trusteesOf(electionId).length) revert KeyNotConfirmed();
         if (!Poseidon2Goldilocks.isCanonical(nullifier)) revert InvalidProof();
-        if (++ballotsCastWith[electionId][nullifier] > MAX_BALLOTS_PER_NULLIFIER) revert TooManyBallots();
+        uint256 seq = ballotsCastWith[electionId][nullifier];
+        if (seq >= MAX_BALLOTS_PER_NULLIFIER) revert TooManyBallots();
+        ballotsCastWith[electionId][nullifier] = seq + 1;
 
         bytes32 h = keccak256(ballot);
         address verifier = el.verifierOf(electionId);
@@ -154,7 +174,7 @@ contract AnonymousBallots is ERC2771Context {
                     electionId,
                     nullifier,
                     el.publicKeyChunksOf(electionId),
-                    statementOf(electionId),
+                    _ballotStatement(electionId, seq),
                     el.ballotCiphertext(ballot),
                     proof
                 )) {
@@ -186,6 +206,17 @@ contract AnonymousBallots is ERC2771Context {
                 s[1 + 32 * g + 4 * i + b] = points[b];
             }
         }
+    }
+
+    /// @notice The statement a ballot for `nullifier` is proved against now: the classes, the number of candidates and
+    /// how many ballots the chain already holds for that nullifier (so an older ballot cannot be replayed over a
+    /// newer one: its proof names an earlier count).
+    function ballotStatementOf(uint256 electionId, bytes32 nullifier) external view returns (bytes memory) {
+        return _ballotStatement(electionId, ballotsCastWith[electionId][nullifier]);
+    }
+
+    function _ballotStatement(uint256 electionId, uint256 seq) internal view returns (bytes memory) {
+        return abi.encodePacked(statementOf(electionId), uint8(elections.candidatesOf(electionId).length), uint32(seq));
     }
 
     function classCount(uint256 electionId) external view returns (uint256) {
