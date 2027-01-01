@@ -178,7 +178,14 @@ suite("anonymous weighted election on devnet", () => {
     const seeds = new Map<string, Uint8Array>();
     for (const v of VOTERS) {
       const voter = privateKeyToAccount(v.key);
-      const seed = anonymousSeedFromSignature(await voter.signTypedData(anonymousSeedTypedData(deployment.chainId, anonAddress, BigInt(id))), BigInt(id));
+      // as the web app does: the voting key's typed data comes from the API, with numbers as strings
+      const keyTyped = await get(`/typed-data/anonymous-voting-key/${id}`);
+      const local = anonymousSeedTypedData(deployment.chainId, anonAddress, BigInt(id));
+      expect(keyTyped.domain.verifyingContract.toLowerCase()).toBe(anonAddress.toLowerCase());
+      const signature = await voter.signTypedData({ ...keyTyped, domain: { ...keyTyped.domain, chainId: Number(keyTyped.domain.chainId) }, message: { ...keyTyped.message, electionId: BigInt(keyTyped.message.electionId) } });
+      expect(signature).toBe(await voter.signTypedData(local));
+      const seed = anonymousSeedFromSignature(signature, BigInt(id));
+      expect((await app.request(`/encrypted-elections/${id}/anonymous/registrations/${voter.address}`)).status).toBe(404);
       seeds.set(voter.address, seed);
       const typed = await (await post("/typed-data/anonymous-registration", { electionId: id, voter: voter.address, leaf: anonymousLeaf(seed) })).json() as any;
       const m = typed.message;
@@ -186,6 +193,7 @@ suite("anonymous weighted election on devnet", () => {
       expect((await post("/relay/forward", { request: m, signature: sig })).status).toBe(200);
     }
     for (const k of TRUSTEE_KEYS) await ee(k, "confirmPublicKey", [BigInt(id), keccak256(publicKey)]);
+    expect((await app.request(`/encrypted-elections/${id}/anonymous/registrations/${privateKeyToAccount(VOTERS[0].key).address}`)).status).toBe(200);
     await rpcCall("evm_increaseTime", [700]);
     await rpcCall("evm_mine");
     const key = fromHex((await get(`/encrypted-elections/${id}/public-key`)).publicKey);

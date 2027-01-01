@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Address, Hex } from "viem";
 import { UniversitasClient, toJson, tools, toolJsonSchema, runTool, EncryptedElectionAbi } from "@universitas/sdk";
 import { decodeFunctionData, toFunctionSelector } from "viem";
-import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, verifyAnonymousBallotProof, initStark } from "@universitas/pqballot";
+import { decodeBallot, fromHex as pqFromHex, getScheme, supportsProofs, verifyBallotProof, verifyAnonymousBallotProof, initStark, anonymousSeedTypedData } from "@universitas/pqballot";
 import type { Config } from "./config.js";
 import { Relayer } from "./relayer.js";
 import { chat, type ChatMessage } from "./chat.js";
@@ -385,6 +385,14 @@ export function createApp(config: Config, overrides: { sendEmail?: (to: string, 
   app.get("/encrypted-elections/:id/anonymous/registrations/:account", async (c) => {
     const r = await client.anonymousRegistration(BigInt(z.coerce.number().int().min(1).parse(c.req.param("id"))), addr.parse(c.req.param("account")) as Address);
     return r ? json(c, r) : c.json({ error: "not registered" }, 404);
+  });
+  // what a voter's wallet signs to derive their anonymous voting key: the same signature every time, so a device
+  // can derive the key again to vote; signing it sends nothing
+  app.get("/typed-data/anonymous-voting-key/:id", async (c) => {
+    const to = client.deployment.anonymousBallots;
+    if (!to) return c.json({ error: "this deployment has no AnonymousBallots contract" }, 404);
+    const id = BigInt(z.coerce.number().int().min(1).parse(c.req.param("id")));
+    return json(c, anonymousSeedTypedData(client.deployment.chainId, to, id));
   });
   app.post("/typed-data/anonymous-registration", async (c) => {
     const b = z.object({ electionId: z.coerce.number().int().min(1), voter: addr, leaf: hex32 }).parse(await c.req.json());

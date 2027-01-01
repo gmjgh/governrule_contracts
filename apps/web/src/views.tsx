@@ -6,6 +6,7 @@ import { t, kindName, historyKinds, type Lang } from "./i18n";
 import { signTyped, type Wallet } from "./wallet";
 import { castBallot, castProvenBallot, getScheme, hex as toHexBytes, fromHex, initStark, supportsProofs } from "@universitas/pqballot";
 import starkUrl from "@universitas/pqballot/wasm/pqballot-stark.wasm?url";
+import { AnonymousElection } from "./anonymous";
 
 let starkLoading: Promise<void> | null = null;
 
@@ -144,7 +145,9 @@ export function Elections({ lang, wallet }: { lang: Lang; wallet: Wallet | null 
   return (
     <div>
       {status && <p className="status">{status}</p>}
-      {data.items.map((e) => (
+      {data.items.map((e) => e.anonymous ? (
+        <AnonymousElection key={e.id} e={e} lang={lang} wallet={wallet} onChange={reload} />
+      ) : (
         <div className="card" key={e.id}>
           <h3>{e.title}</h3>
           <p className="muted">
