@@ -710,7 +710,8 @@ and `apps/api/test/encrypted-anonymous.test.ts` (a whole election on the devnet 
 ### 19.2 Statement
 
 Public: everything of section 13.1 with the voter replaced by the nullifier, plus the election's classes: each class
-tree's root and points. Secret: the witness of section 13.1, the secret `s`, the class `g`, the Merkle path and the
+tree's root and points, the number of candidates, and `seq`, the number of ballots the chain already holds for this
+nullifier (section 19.6; both go into the statement digest, so a proof fits only one position). Secret: the witness of section 13.1, the secret `s`, the class `g`, the Merkle path and the
 leaf's position. The proof shows, besides 13.1 with `m` in `{0, W}` for the candidates and `m = W` for the turnout:
 
 1. the class selector is one-hot over the 8 class rows, `W` equals the selected class's points, and the root computed
@@ -756,15 +757,64 @@ anonymous voters needs a quota of its own, decided by vote, of about 20 million 
 ### 19.5 What it does not hide, and what stays open
 
 - **Who registered** is public, as is each class's size. That is the point (anyone can check the classes), but a
-  class of one voter is no secret: whoever registered alone in a class is known to have that class. The anonymity set
-  of a ballot is every registered voter, whatever their class.
-- **The network.** The relayer sees the address that sends it a ballot. A voter who wants to hide that too submits
-  through another account or a mix network; the chain itself learns nothing.
-- **Turnout per class** is not revealed; the total turnout is, after decryption.
+  class of one voter is no secret: whoever registered alone in a class is known to have that class.
+- **The totals reveal counts per class.** Every decrypted total is a sum of public class points, so it can usually
+  be split back into how many voters of each class it holds: with the rector example's points (300,000, 33,333 and
+  37,500; classes of 2, 3 and 4) all 60 possible turnouts are different sums. The turnout therefore tells how many of
+  each class voted, and each candidate's total how each class voted. In a class of one the voter's choice is then
+  known. Hidden weights hide who cast which ballot while voting runs and keep the classes out of every ballot, but
+  they do not hide the result per class. Organisers can blunt this by making classes large; a result that reveals
+  less than exact totals is further work.
+- **The network and the API.** The relayer sees the address that sends it a ballot, and an API that serves a device
+  its own registration or its own class's leaves learns that device's account and class. A device should fetch
+  every class's leaves (`GET /encrypted-elections/:id/anonymous/leaves`) and find its own leaf there, and send its
+  ballot later, through another connection, or through a mix network.
+- **Re-votes are visible per nullifier**: `ballotsCastWith` shows how often each (anonymous) nullifier has voted.
+- **Duplicate leaves** are accepted, so one leaf may sit in two classes; class sizes then overstate the number of
+  people, but no one gains a vote or weight. A uniqueness check would let an attacker register a victim's leaf
+  first and lock them out.
 - **Receipts** (section 9) remain: a voter who keeps the encryption randomness can still prove their vote.
 - **Stuffing.** A ballot needs a registered leaf, and each eligible address registers once, so the number of ballots
   cannot exceed the number of registrations; weights cannot be inflated because the class's points are public and
   checked inside the proof.
-- **Open:** the lattice estimator for the commitment (as in section 13.6), a phone measurement, and a review of
-  `anon.rs` and `AnonymousBallots.sol` by the reviewer of sections 13 to 17.
+- **Open:** the lattice estimator for the commitment (as in section 13.6), a phone measurement, and a relayer API
+  that checks ballot proofs without expanding the key's matrix on every request (today each check costs a full
+  verification, so a flood of well-formed ballots can keep the API busy).
+
+### 19.6 Fixes from the sixth review (January 1, 2027)
+
+A reviewer with no part in the design read `anon.rs`, the contracts, the TypeScript and the two precompiles. It
+found the circuit, Poseidon2 and the Fiat-Shamir binding sound, and these faults, all fixed:
+
+- **Replay over a re-vote (high).** A ballot's proof bound nothing that changes during voting, so anyone could copy
+  a voter's first ballot from the log and submit it again after their re-vote, or twenty times to use up their
+  re-votes. The statement now ends with the number of candidates and `seq`, the number of ballots the chain already
+  holds for the ballot's nullifier; the contract passes the current count, so an older ballot no longer verifies.
+  A voter reads `ballotStatementOf(electionId, nullifier)` just before proving.
+- **Chains without a verifier (high).** There anyone may log anything under any nullifier. The tally now counts,
+  per nullifier, the latest ballot whose own proof (the one logged in the same transaction) verifies for the
+  position it was cast at, so junk logged later does not remove a vote. Junk can still use up a nullifier's
+  re-votes there, so anonymous elections belong on chains with the verifier, as Universitas has.
+- **Classes in arrival order (medium).** The first eight points values to register took the classes, and a voter
+  with a ninth could never vote while still counting in the quorum. An organiser now fixes the classes when
+  creating the election (`classPoints`), and points outside them cannot register; an empty list keeps the old
+  behaviour for tests.
+- **Key without a turnout slot (low).** The candidate count is in the statement and the proof requires one key
+  slot per candidate plus the turnout.
+- **Seed signature (low).** The seed now comes from an EIP-712 signature bound to the chain, the contract and the
+  election, shown by wallets as structured data; the wallet must sign deterministically.
+- **Prover panics (low).** The prover's C interface catches malformed input instead of aborting.
+
+### 19.7 Allowances for large elections
+
+An anonymous or proven ballot costs about 20 million gas, so the relayer's ordinary quota (60 million per block, 2
+billion per 7,200-block epoch) passes only about 100 of them every four hours. `GasExemptionRegistry.grantAllowance`
+gives one account a one-off budget of free gas for a time window, with an optional per-block cap, by a vote of the
+registry's owner (the governance executor). The Universitas client draws a free transaction's gas limit from the
+allowance only when the account's ordinary quota refuses it (or the account is not exempt at all), and lowers what
+is left in the registry's own storage, so every validator agrees. `UniversitasClient.electionAllowanceGas` sizes
+the grant: 9,200 anonymous voters, 10 % re-votes and a 20 % margin need about 251 billion gas, which is about 84
+minutes of whole 100-million-gas blocks (2,506 blocks at 2 s), or about 2 hours 20 minutes at a 60-million cap per
+block.
+
 

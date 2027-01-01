@@ -22,7 +22,9 @@ Everything around the contracts lives in this repository as npm workspaces:
   Whether a separate, rebuildable cache is allowed for heavy queries is still an open question for the thesis.
 - **People sign, the platform relays.** Voters sign EIP-712 ballots or ERC-2771 forward requests in their own
   wallet. The relayer simulates every request and only sends what the contracts accept. On Universitas the relayer
-  is listed in `GasExemptionRegistry`, so nobody pays to vote.
+  is listed in `GasExemptionRegistry`, so nobody pays to vote. A large election gets its own allowance of free gas
+  by vote (`grantAllowance`, sized with `UniversitasClient.electionAllowanceGas`), which the chain uses once the
+  relayer's ordinary quota runs out (spec section 19.7).
 - **AI never acts alone.** The chat and the MCP server use the same tools. Read tools answer from the chain; write
   tools return a signature request that the person has to approve in their wallet.
 - **Any LLM.** `LLM_PROVIDER` is `anthropic`, `openai`, `gemini` or `openai-compatible` (an internal model served by
