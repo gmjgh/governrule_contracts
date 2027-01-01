@@ -147,12 +147,12 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     uint256 public constant MAX_KEY_CHUNKS = 96;
     /// Trustee sets are bit masks over the trustee list.
     uint256 public constant MAX_TRUSTEES = 16;
-    /// Each set adds a partial decryption and its flooding noise: C(m, k - 1) sets at most.
-    uint256 public constant MAX_SETS = 64;
-    /// A proof bounds each partial's flooding noise below 2^40, but a trustee who publishes s sets can still move each
-    /// result by up to s * 2^40. With each trustee in at most 6 sets that stays well under the margin of 2^43, and a
-    /// result whose noise exceeds 2^42 is refused by the tally (spec, section 15). C(m - 1, k - 1) sets hold a trustee.
-    uint256 public constant MAX_SETS_PER_TRUSTEE = 6;
+    /// Each set adds a partial decryption: C(m, k - 1) of them. A proof bounds each partial's flooding noise below 2^40,
+    /// but whoever publishes s partials can move each total by up to s * 2^40, and k - 1 trustees can publish all
+    /// sets but one. With at most 6 partials every total's noise stays below 6 * 2^40 plus the ballots' own, short of
+    /// half a point (2^43 - 2^12), whoever publishes them, so no group of trustees can move or block a result
+    /// (spec, section 20.5). So: up to 6 trustees all decrypting, or 2 of up to 6, or 3 of 4.
+    uint256 public constant MAX_SETS = 6;
     /// ML-KEM-768 encapsulation keys are 1184 bytes; a sealed bundle holds at most 6 key shares.
     uint256 public constant CHANNEL_KEY_BYTES = 1184;
     uint256 public constant MAX_BUNDLE_BYTES = 1 << 20;
@@ -281,7 +281,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         _trustees[electionId] = trustees;
         uint256 k = config.threshold == 0 ? trustees.length : config.threshold;
         uint256 sets = _binomial(trustees.length, k - 1);
-        if (sets > MAX_SETS || _binomial(trustees.length - 1, k - 1) > MAX_SETS_PER_TRUSTEE) revert InvalidConfig();
+        if (sets > MAX_SETS) revert InvalidConfig();
         thresholdOf[electionId] = k;
         setCountOf[electionId] = sets;
         address verifier = schemes.scheme(config.schemeId).verifier;
@@ -711,8 +711,14 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     /// (with the winner's index), 1 low turnout, 2 tie, 3 no votes. Its totals stay secret.
     function decideHidden(uint256 electionId, uint8 outcome, uint256 winnerIndex) external {
         Election storage e = _elections[electionId];
-        if (msg.sender != anonymousRegistryOf[electionId] || !hiddenResultOf[electionId] || outcome > 3) revert WrongScheme();
+        if (msg.sender != anonymousRegistryOf[electionId] || !hiddenResultOf[electionId] || outcome > 4) revert WrongScheme();
         _requireDecryptionPhase(e);
+        if (outcome == 4) {
+            // trustees submitted different outcomes without an on-chain verifier
+            e.status = Status.Disputed;
+            emit ElectionDisputed(electionId);
+            return;
+        }
         uint256[] memory none;
         if (outcome == 0) return _decided(electionId, e, winnerIndex, none);
         _fail(electionId, e, outcome == 1 ? FailReason.LowTurnout : outcome == 2 ? FailReason.Tie : FailReason.NoVotes, none);

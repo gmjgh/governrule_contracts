@@ -56,6 +56,8 @@ contract AnonymousBallots is ERC2771Context {
     mapping(uint256 electionId => uint256[]) private _hiddenKeyIds;
     mapping(uint256 electionId => mapping(address trustee => bool)) public outcomeSubmittedBy;
     mapping(uint256 electionId => mapping(bytes32 outcomeHash => uint256)) public outcomeVotes;
+    /// @notice Without a verifier: the first outcome a trustee submitted; a different one disputes the election.
+    mapping(uint256 electionId => bytes32) public firstOutcomeOf;
 
     event AnonymousElectionCreated(uint256 indexed electionId, address indexed organiser);
     /// @notice A registration: with the earlier ones of the same class, enough to rebuild that class's tree.
@@ -125,7 +127,16 @@ contract AnonymousBallots is ERC2771Context {
         if (config.precision > MAX_PRECISION || classPoints.length > MAX_CLASSES) revert InvalidConfig();
         electionId = elections.createElection(config, candidates, trustees, title, publicKeyURI);
         elections.addAnonymousPoints(electionId, 0, 0);
-        if (hiddenResult) elections.addAnonymousPoints(electionId, 0, type(uint256).max); // the totals stay secret
+        if (hiddenResult) {
+            // the scheme's verifier must check hidden results, or they could never be decided
+            address verifier = elections.verifierOf(electionId);
+            if (verifier != address(0)) {
+                (bool ok, bytes memory out) =
+                    verifier.staticcall(abi.encodeCall(IHiddenResultVerifier.supportsHiddenResults, ()));
+                if (!ok || out.length != 32 || abi.decode(out, (uint256)) != 1) revert WrongScheme();
+            }
+            elections.addAnonymousPoints(electionId, 0, type(uint256).max); // the totals stay secret
+        }
         Tree[] storage classes = _classes[electionId];
         for (uint256 i = 0; i < classPoints.length; ++i) {
             uint256 points = classPoints[i];
@@ -294,7 +305,12 @@ contract AnonymousBallots is ERC2771Context {
             if (el.trusteeIndexPlusOne(electionId, trustee) == 0) revert NotTrustee();
             if (outcomeSubmittedBy[electionId][trustee]) revert AlreadyPublished();
             outcomeSubmittedBy[electionId][trustee] = true;
-            if (++outcomeVotes[electionId][keccak256(outcome)] < el.thresholdOf(electionId)) return;
+            // trustees who disagree leave the election disputed, as EncryptedElection.submitResult does
+            bytes32 h = keccak256(outcome);
+            bytes32 first = firstOutcomeOf[electionId];
+            if (first == bytes32(0)) firstOutcomeOf[electionId] = h;
+            else if (first != h) return el.decideHidden(electionId, 4, 0);
+            if (++outcomeVotes[electionId][h] < el.thresholdOf(electionId)) return;
         }
         el.decideHidden(electionId, code, a);
     }

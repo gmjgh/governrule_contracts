@@ -143,19 +143,6 @@ export const EncryptedElectionAbi = [
   },
   {
     "type": "function",
-    "name": "MAX_SETS_PER_TRUSTEE",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "MAX_TRUSTEES",
     "inputs": [],
     "outputs": [

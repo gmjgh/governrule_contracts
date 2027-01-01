@@ -4,6 +4,9 @@ pragma solidity ^0.8.26;
 /// @notice Checks the two proofs of a hidden-result election (spec section 20): each trustee's committed partial
 /// decryption, and the outcome proved from every opening without revealing the totals.
 interface IHiddenResultVerifier {
+    /// @notice True if this verifier checks hidden results; an election with a hidden result needs it.
+    function supportsHiddenResults() external view returns (bool);
+
     /// @param keyId the trustee's index when every trustee decrypts, or the set mask for k-of-m trustees
     /// @param commitments one 32-byte Poseidon2 commitment per chunk of two slots
     function verifyHiddenPartial(

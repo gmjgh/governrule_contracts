@@ -137,6 +137,10 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
         return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
     }
 
+    function supportsHiddenResults() external pure returns (bool) {
+        return true;
+    }
+
     function verifyHiddenPartial(
         uint256 electionId,
         address trustee,

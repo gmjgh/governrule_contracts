@@ -578,10 +578,22 @@ export class UniversitasClient {
     const proven = outcomes.filter((o) => o.proven);
     const agree = proven.every((o) => JSON.stringify(o.outcome) === JSON.stringify(proven[0].outcome));
     if (!agree) problems.push("proven outcomes disagree");
+    // every outcome that counted toward the decision must be proven (without an on-chain verifier k trustees decide)
+    for (const o of outcomes) if (!o.proven) problems.push(`outcome from ${o.sender} is not proven: ${o.problem}`);
+    // and the chain's decision must be the proven outcome
+    const proved = proven[0]?.outcome ?? null;
+    if (proved && e.status !== "Active") {
+      const chain =
+        e.status === "Decided" ? { kind: "decided", winner: e.candidates.findIndex((c) => c.toLowerCase() === e.winner.toLowerCase()) }
+        : e.status === "Failed" ? { kind: e.failReason === "LowTurnout" ? "lowTurnout" : e.failReason === "Tie" ? "tie" : e.failReason === "NoVotes" ? "noVotes" : e.failReason }
+        : { kind: e.status };
+      const same = proved.kind === chain.kind && (proved.kind !== "decided" || (proved as { winner: number }).winner === (chain as { winner?: number }).winner);
+      if (!same) problems.push(`the chain recorded ${JSON.stringify(chain)}, but the proven outcome is ${JSON.stringify(proved)}`);
+    }
     return {
       complete: true,
       hidden: true,
-      outcome: proven[0]?.outcome ?? null,
+      outcome: proved,
       outcomes,
       checksPassed: problems.length === 0 && sumMatchesCommitment && proven.length > 0 && agree,
       problems,

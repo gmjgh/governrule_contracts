@@ -428,7 +428,7 @@ contract EncryptedElectionTest is UniversityFixture {
         elections.registerChannelKey(id, ek);
     }
 
-    function test_aTrusteeMayBeInAtMostSixSets() public {
+    function test_anElectionHasAtMostSixPartials() public {
         address[] memory seven = new address[](7);
         for (uint256 i = 0; i < 7; ++i) seven[i] = makeAddr(string(abi.encodePacked("trustee", i)));
         EncryptedElection.Config memory c = EncryptedElection.Config({
@@ -446,9 +446,17 @@ contract EncryptedElectionTest is UniversityFixture {
         vm.prank(admin);
         vm.expectRevert(EncryptedElection.InvalidConfig.selector);
         elections.createElection(c, cands, seven, "4 of 7", "");
-        c.threshold = 2; // C(6, 1) = 6 sets each
+        c.threshold = 2; // C(7, 1) = 7 sets: k - 1 trustees could publish 6 of them and move a total
         vm.prank(admin);
+        vm.expectRevert(EncryptedElection.InvalidConfig.selector);
         elections.createElection(c, cands, seven, "2 of 7", "");
+        address[] memory six = new address[](6);
+        for (uint256 i = 0; i < 6; ++i) six[i] = seven[i];
+        vm.prank(admin);
+        elections.createElection(c, cands, six, "2 of 6", ""); // C(6, 1) = 6 sets
+        c.threshold = 0;
+        vm.prank(admin);
+        elections.createElection(c, cands, six, "6 of 6", "");
     }
 
     function _storeKey(uint256 id, bytes memory key) internal {

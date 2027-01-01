@@ -51,6 +51,10 @@ contract HiddenTestVerifier is IAnonymousBallotVerifier, IHiddenResultVerifier {
         inner = inner_;
     }
 
+    function supportsHiddenResults() external pure returns (bool) {
+        return true;
+    }
+
     function verifyAnonymousBallot(uint256 a, bytes32 b, address[] calldata c, bytes calldata d, bytes calldata e, bytes calldata f)
         external
         view
@@ -484,6 +488,38 @@ contract AnonymousBallotsTest is UniversityFixture {
         assertEq(uint8(e.status), uint8(EncryptedElection.Status.Decided));
         assertEq(e.winner, cands[1]);
         assertEq(elections.totalsOf(id).length, 0, "no totals");
+    }
+
+    function test_trustees_who_disagree_leave_a_hidden_result_disputed() public {
+        uint256 id = _hidden(false);
+        vm.prank(t1);
+        anon.publishHiddenPartial(id, 0, COMS, "share t1", SUM, "proof t1", "");
+        vm.prank(t2);
+        anon.publishHiddenPartial(id, 0, COMS, "share t2", SUM, "proof t2", "");
+        vm.prank(t1);
+        anon.submitHiddenOutcome(id, hex"000000", SUM, "winner 0");
+        vm.prank(t2);
+        anon.submitHiddenOutcome(id, hex"000100", SUM, "winner 1");
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Disputed));
+    }
+
+    function test_a_hidden_result_needs_a_verifier_that_checks_it() public {
+        // the setUp scheme's verifier checks anonymous ballots but not hidden results
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256(KEY),
+            start: uint64(vm.getBlockTimestamp() + 1 days),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1_000_000,
+            threshold: 0
+        });
+        vm.prank(admin);
+        vm.expectRevert(AnonymousBallots.WrongScheme.selector);
+        anon.createAnonymousElection(c, cands, trustees, "hidden", "", new uint32[](0), true);
     }
 
     function test_without_a_verifier_k_trustees_agree_on_the_outcome() public {

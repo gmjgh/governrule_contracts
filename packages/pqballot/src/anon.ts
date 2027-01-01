@@ -14,6 +14,7 @@ import { paramsBytes } from "./wasm.js";
 import { randomBytes } from "./math.js";
 import { starkCall, starkUnwrap, supportsProofs } from "./stark.js";
 import { fromHex, hex } from "./container.js";
+import { noiseProblems } from "./election.js";
 
 /** Depth of each class tree and the most classes an election may have (fixed by the proof). */
 export const ANON_TREE_DEPTH = 16;
@@ -171,7 +172,7 @@ export function decryptAnonymousResult(schemeId: string, sum: Uint8Array, partia
   const turnout = r.values[r.values.length - 1];
   const voted = totals.reduce((s, v) => s + v, 0n);
   const problems: string[] = [];
-  if (r.noiseBits >= r.budgetBits - 1) problems.push("noise is within one bit of the budget: the result cannot be trusted");
+  noiseProblems(schemeId, r.noiseBits, r.budgetBits, problems);
   if (voted > turnout) problems.push("candidates' totals exceed the turnout: a ballot or a partial decryption is invalid");
   if (turnout > registeredPoints) problems.push("turnout exceeds the points of the registered voters");
   return { totals, turnout, blankPoints: turnout - voted, noiseBits: r.noiseBits, budgetBits: r.budgetBits, ok: problems.length === 0, problems };

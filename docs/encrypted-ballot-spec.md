@@ -487,7 +487,8 @@ member of T. Trustee j keeps, for each set it is in, `R_T = sum_i S_i^T`; then `
 | 5 of 7 | 35 | 39 | 200 KiB | 454 ms | 4.8 s |
 
 Each extra set adds one flooding term, so the noise grows as the square root of the number of sets. With a full
-tally the ballots' own noise adds to it; 64 sets is the cap the contract enforces.
+tally the ballots' own noise adds to it. Since the seventh review the contract allows at most 6 sets (section 15.3),
+so of these rows only 2 of 3 is still allowed; the library still handles up to 64 for schemes without proofs.
 
 ### 14.5 Still open
 
@@ -547,14 +548,18 @@ decrypted slot by up to `s * (2^40 - 1)`, in the direction it likes. Decryption 
 A forged result has to land close to another multiple of Delta, or it shows as large noise. Two rules make that
 impossible within the bound:
 
-- **The tally refuses a result whose noise reaches 2^42** (one bit under the budget; `decryptResult`). Honest noise is
-  37 to 40 bits.
-- **A trustee may be in at most 6 sets** (`MAX_SETS_PER_TRUSTEE`; C(m - 1, k - 1) <= 6). A cheater then moves a slot by
-  less than `6 * 2^40 = 2^42.6`. To pass unnoticed as a shift of one vote, the total would have to reach
-  `Delta - 2^42 = 2^43.6`, so the honest noise of the other sets would need to supply about `2^42.4`. Six sets each
-  mean at most 15 sets in all, whose combined flooding has sigma `2^37 * sqrt(15) = 2^39`: about 10 sigma, so this
-  does not happen. Allowed: any n-of-n, 2 of up to 7, 3 of 4, 3 of 5, 4 of 5, 5 of 6, 6 of 7. Refused: 4 of 7 (20 sets
-  each) and 5 of 7 (15).
+- ~~A trustee may be in at most 6 sets~~ (the first version of this rule). The seventh review (January 1, 2027)
+  showed that it bounds one trustee but not a group: k - 1 trustees, who cannot decrypt, are members of every set but
+  one, so with 21 sets (6 of 7) three trustees published 15 partials at the bound and moved a total by one point, and
+  one trustee alone could push the noise out of range so that no result could be proven (section 20.6).
+- **An election has at most 6 partials in all** (`MAX_SETS = 6`; C(m, k - 1) <= 6). Whoever publishes them, every
+  slot then moves by less than `6 * 2^40`, and the ballots' own noise stays below `1.6 * 2^40` (section 20.5), so the
+  noise is always below `2^43 - 2^12`, under half a point: rounding gives the true total whatever the trustees do, and
+  an honest result always fits. Allowed: n of n and 2 of n up to 6 trustees, and 3 of 4. Refused: 3 of 5, 4 of 5 and
+  anything larger. More trustees would need a smaller flooding bound per partial (less margin for the key shares,
+  section 13.5) or a smaller plaintext modulus (smaller totals).
+- **The tally refuses a result whose noise reaches the budget** (`decryptResult`). For schemes without partial
+  proofs it still refuses noise within one bit of the budget, as a sign of tampering.
 
 ### 15.4 Measurements (one core, n = 4096, chain parameters, A in memory)
 
@@ -661,7 +666,7 @@ vectors (`testdata/complaint`).
 
 **Cost (one core, n = 4096, chain parameters, A in memory).** 0.2 s for two sets of two candidates (146 KiB of input,
 about 12.7 million gas), 0.3 s for two sets of eight (578 KiB, about 26.5 million gas). The gas is 8,000,000 plus 32 per
-byte, about 60 to 80 million gas a second. A trustee is in at most 6 sets (section 15.3), so the largest complaint, six
+byte, about 60 to 80 million gas a second. An election has at most 6 sets (section 15.3), so the largest complaint, six
 sets of eight candidates, comes to about 90 million gas with its calldata: under the 100 million gas block limit, but
 not by much.
 
@@ -851,7 +856,7 @@ largest total appears twice.
    STARK (`TallyAir`). It takes the openings as witness and:
    - recomputes every commitment and checks it equals the published one;
    - for each slot sums the partials over the sets and writes `c2 - Σ d = T·Δ + ν` with `T` in 20 bits and
-     `|ν| < 2^42` (a 43-bit decomposition), so `T` is the slot's total;
+     `-2^43 <= ν < 2^43` (a 44-bit decomposition), so `T` is the slot's total (section 20.5);
    - checks the outcome with range and zero checks whose coefficients the verifier builds from the claimed outcome:
      the quorum (`turnout · 10,000 ≥ precision · turnoutBps`, or its failure), the turnout not above the cast points,
      no candidate above the turnout, the winner strictly above every other candidate (or the tie, or all zero).
@@ -866,9 +871,11 @@ largest total appears twice.
 ### 20.2 Who learns what
 
 - **Voters, the public, validators, the API:** the outcome only. Not the totals, not the turnout, not a margin.
-- **Trustees** can open each other's partials and so compute the exact totals. This adds no new trust: k trustees
-  could already decrypt any single ballot (section 14). A result that hides the totals from the trustees too would
-  need the outcome computed under encryption (multi-party computation among the trustees), which is further work.
+- **Every trustee** receives every opening and so can compute the exact totals alone. ~~This adds no new trust~~:
+  the seventh review pointed out that before, the totals needed k trustees together (all of them when k = m), and
+  exact totals show how each class voted (section 19.5). So one trustee now learns that. Sealing the openings only to
+  one designated prover narrows it to that prover; hiding the totals from every trustee needs the outcome computed
+  under encryption (multi-party computation among the trustees), which is further work.
 - **The quorum** is public as a yes or no, and the cast points (registered voters' points) stay public as before.
 
 ### 20.3 Measured (this machine, n = 4096, chain parameters, `hidden-vector bench`)
@@ -891,6 +898,45 @@ outcome proof 19.3 million gas and 0.21 s.
 - A trustee who refuses to seal its opening to the others, or seals garbage, blocks the outcome proof while its
   commitment stands. Its opening can be checked against its commitment by the other trustees, so it is caught, but
   the contract cannot tell; a complaint like section 17's for openings is further work.
-- The outcome proof accepts decryption noise below `2^42`, inside the 43-bit budget of sections 13.5 and 14, so an
-  honest sum always fits and a total cannot be moved by a whole vote (`Δ` is far larger).
+- Without an on-chain verifier, trustees who submit different outcomes leave the election Disputed
+  (`decideHidden` with code 4), as `submitResult` does for public results.
+
+### 20.5 Why no group of trustees can move or block a total
+
+For one slot, `v = c2 - Σ d_i = T·Δ + e_b - Σ f_i`, where `e_b` is the ballots' own noise and `f_i` the flooding noise
+of partial i, which its proof bounds by `|f_i| < 2^40` but lets its publisher choose.
+
+- **The ballots' noise.** A proven ballot has `r` in {-1, 0, 1} and errors up to 31 (section 13), and each set's key
+  share has `S` in {-1, 0, 1} and `|E| <= 31`. One ballot therefore adds at most `|r·E| + |e1·S| + |e2| <=
+  2·n·31·s + 31 < 2^20.6` per unit of weight, with `n = 2^12` and `s <= 6` sets. The weights of a public election add
+  up to less than `t = 2^20`, and an anonymous election counts fewer than `2^20` ballots (each carries at least one
+  point of a turnout below `2^20`). So `|e_b| < 1.6 · 2^40`.
+- **The partials.** With at most 6 partials, `|Σ f_i| < 6 · 2^40` however they are chosen.
+- So `|e_b - Σ f_i| < 7.6 · 2^40 < 2^43 - 2^12`, which is under half of `Δ = 2^44 - 2^12`.
+
+The outcome proof accepts `ν` in `[-2^43, 2^43)`, so the true `T` always fits (no one can block the proof), and
+another `T' = T ± 1` would need `|e_b - Σ f_i| >= Δ - 2^43 = 2^43 - 2^12`, which cannot happen (no one can move a
+total). The public path rounds to the nearest multiple of `Δ` and is sound for the same reason.
+
+### 20.6 Fixes from the seventh review (January 1, 2027)
+
+A separate reviewer checked the two proofs, the contracts and the precompiles, and built proofs of concept.
+
+- **High: trustees below the threshold could move a total by one point.** With 6 of 7 trustees (21 sets), three
+  trustees published 15 partials with their flooding noise at the bound and proved a wrong winner. Fixed by capping an
+  election at 6 partials in all (section 15.3) and widening the outcome proof's noise window to half a point
+  (section 20.5). A regression test pushes all 6 partials to the bound and still proves the true winner.
+- **Medium: one trustee could make the outcome unprovable**, with all its proofs valid, by pushing the noise past
+  the old `2^42` window. Fixed by the same two changes.
+- **Medium: every trustee learns the totals**; section 20.2 now says so.
+- **Medium: without a verifier, a disagreement was outvoted, and the SDK reported success.** The contract now marks
+  the election Disputed, and `verifyHiddenResult` requires every counted outcome to be proven and the chain's
+  decision to match it.
+- **Low: a tie could name any two tied candidates.** The proof now requires the two lowest tied indexes.
+- **Low: a hidden election could be created with a verifier that cannot check hidden results.** Creation now
+  requires `supportsHiddenResults()`.
+
+Found sound: the unique decoding of totals, the range checks in Goldilocks, the outcome rules against `_decide`,
+every column and transition of both proofs, the statement digest, the binding and hiding of the commitments, zero
+knowledge of both proofs, the contract's phase and permission checks, and the precompiles' input parsing and caching.
 

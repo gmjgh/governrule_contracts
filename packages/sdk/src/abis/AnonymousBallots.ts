@@ -366,6 +366,25 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "function",
+    "name": "firstOutcomeOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "fixedClasses",
     "inputs": [
       {

@@ -1,5 +1,6 @@
 // The election side: one-hot ballots, weights scaled to a fixed precision, the weighted tally and its check.
 import { decodeBallot, encodeBallot, getScheme, type BallotScheme } from "./scheme.js";
+import { supportsProofs } from "./stark.js";
 
 /** Total weight points shared by all voters of one election (the spec's P). */
 export const DEFAULT_PRECISION = 1_000_000n;
@@ -56,6 +57,18 @@ export function encryptedSum(schemeId: string, ballots: readonly CountedBallot[]
 }
 
 /**
+ * The noise check. With proven partials (Goldilocks schemes) each partial's flooding noise is below 2^40 and an
+ * election has at most 6 partials, so whatever the trustees do the noise stays below half a point and rounding gives
+ * the true totals (spec, section 20.5): only noise at the budget means something is broken. Without proofs a wrong
+ * partial can be anything, so noise within one bit of the budget is refused too, as a likely sign of tampering.
+ * @internal
+ */
+export function noiseProblems(schemeId: string, noiseBits: number, budgetBits: number, problems: string[]) {
+  if (noiseBits >= budgetBits) problems.push("noise budget exceeded: the result cannot be trusted");
+  else if (noiseBits >= budgetBits - 1 && !supportsProofs(getScheme(schemeId))) problems.push("noise is within one bit of the budget: the result cannot be trusted");
+}
+
+/**
  * Decrypts the sum with every trustee's partial decryption and checks what can be checked without proofs: the
  * noise is inside its budget, and the totals add up to no more than the weight of the ballots cast.
  */
@@ -64,10 +77,7 @@ export function decryptResult(schemeId: string, sum: Uint8Array, partials: reado
   const r = scheme.combine(sum, partials);
   const totalVotes = r.values.reduce((s, v) => s + v, 0n);
   const problems: string[] = [];
-  // One bit of margin below the budget: with proven partials a publisher can still move a slot by its sets' bounded
-  // noise, and a forged shift of a whole vote would show as noise above 2^(budget - 1) (spec, section 15).
-  if (r.noiseBits >= r.budgetBits) problems.push("noise budget exceeded: the result cannot be trusted");
-  else if (r.noiseBits >= r.budgetBits - 1) problems.push("noise is within one bit of the budget: the result cannot be trusted");
+  noiseProblems(schemeId, r.noiseBits, r.budgetBits, problems);
   if (totalVotes > castWeight) problems.push("totals exceed the weight of the ballots cast: a ballot or a partial decryption is invalid");
   return { totals: r.values, blankWeight: castWeight - totalVotes, noiseBits: r.noiseBits, budgetBits: r.budgetBits, ok: problems.length === 0, problems };
 }
