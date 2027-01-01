@@ -763,8 +763,8 @@ anonymous voters needs a quota of its own, decided by vote, of about 20 million 
   37,500; classes of 2, 3 and 4) all 60 possible turnouts are different sums. The turnout therefore tells how many of
   each class voted, and each candidate's total how each class voted. In a class of one the voter's choice is then
   known. Hidden weights hide who cast which ballot while voting runs and keep the classes out of every ballot, but
-  they do not hide the result per class. Organisers can blunt this by making classes large; a result that reveals
-  less than exact totals is further work.
+  they do not hide the result per class. An election created with a hidden result (section 20) publishes only
+  the outcome, which closes this for everyone but the trustees.
 - **The network and the API.** The relayer sees the address that sends it a ballot, and an API that serves a device
   its own registration or its own class's leaves learns that device's account and class. A device should fetch
   every class's leaves (`GET /encrypted-elections/:id/anonymous/leaves`) and find its own leaf there, and send its
@@ -818,4 +818,77 @@ minutes of whole 100-million-gas blocks (2,506 blocks at 2 s), or about 2 hours 
 block. On the 4-validator network a relayer with no exemption ran a whole anonymous election on an allowance alone; the
 chain drew 81.9 million gas from it for four registrations and four ballots (`docs/network-benchmark.md`).
 
+## 20. Hidden results (January 2027)
+
+Section 19.5 showed that exact totals in an anonymous election can usually be split back into how many voters of
+each class voted and how each class voted. An election created with `hiddenResult = true`
+(`AnonymousBallots.createAnonymousElection`) publishes none of the totals: the chain records only the **outcome**,
+one of
+
+| code | outcome | fields |
+|---|---|---|
+| 0 | decided | the winner's index |
+| 1 | low turnout | none (the quorum was not met) |
+| 2 | tie | the two lowest tied indexes, a < b |
+| 3 | no votes | none (the quorum was met but every candidate has 0) |
+
+decided by the same rules as `EncryptedElection._decide`: low turnout first, then no votes, then a tie if the
+largest total appears twice.
+
+### 20.1 How
+
+1. **Committed partials.** Each trustee (or each set, section 14) computes its partial decryption `d = c1 S + f` as
+   before but does not publish it. It publishes Poseidon2 commitments, one per chunk of two slots:
+   `C = Poseidon2(d_a, d_b, salt_0, salt_1, "PART", election, keyId, chunk)[0..4]`, with fresh 64-bit salts, and a
+   STARK (`HiddenPartialAir`, crates/pqballot-stark/src/hidden.rs) that extends the partial-decryption proof of
+   section 15: the public share satisfies `B = A S + E` with the registered key share, the trace rebuilds
+   `d = c1 S + f` with `|f| < 2^40` in running sums, and one Poseidon2 permutation per chunk shows the commitment
+   opens to that `d`. Precompile 0xBA16 checks it (`publishHiddenPartial`).
+2. **Sealed openings.** The trustee seals its opening (the partial and the salts) to every other trustee with the
+   private channel of section 16 (ML-KEM-768, AES-256-GCM, a separate label `universitas-hidden-opening-v1`), and
+   posts it in the same transaction. Only trustees can open it.
+3. **The outcome proof.** Anyone holding every opening (in practice any trustee) proves the outcome with a second
+   STARK (`TallyAir`). It takes the openings as witness and:
+   - recomputes every commitment and checks it equals the published one;
+   - for each slot sums the partials over the sets and writes `c2 - Σ d = T·Δ + ν` with `T` in 20 bits and
+     `|ν| < 2^42` (a 43-bit decomposition), so `T` is the slot's total;
+   - checks the outcome with range and zero checks whose coefficients the verifier builds from the claimed outcome:
+     the quorum (`turnout · 10,000 ≥ precision · turnoutBps`, or its failure), the turnout not above the cast points,
+     no candidate above the turnout, the winner strictly above every other candidate (or the tie, or all zero).
+   The public values are a digest of the statement: the outcome, cast points, precision, quorum and every partial's
+   key id and commitments in publication order, exactly as `AnonymousBallots.outcomeStatementOf` builds it. So a
+   proof for one election, set of partials or outcome does not verify for another. Precompile 0xBA17 checks it
+   (`submitHiddenOutcome`), and the contract then calls `EncryptedElection.decideHidden`.
+4. **Without an on-chain verifier** (other chains) both proofs go into the log, and the election is decided only when
+   k trustees submit the same outcome; `verifyHiddenResult` in the SDK (and `GET /encrypted-elections/:id/verify`)
+   checks every proof from the log.
+
+### 20.2 Who learns what
+
+- **Voters, the public, validators, the API:** the outcome only. Not the totals, not the turnout, not a margin.
+- **Trustees** can open each other's partials and so compute the exact totals. This adds no new trust: k trustees
+  could already decrypt any single ballot (section 14). A result that hides the totals from the trustees too would
+  need the outcome computed under encryption (multi-party computation among the trustees), which is further work.
+- **The quorum** is public as a yes or no, and the cast points (registered voters' points) stay public as before.
+
+### 20.3 Measured (this machine, n = 4096, chain parameters, `hidden-vector bench`)
+
+| Candidates | Committed partial: prove | verify | proof | Outcome: prove | verify | proof |
+|---|---|---|---|---|---|---|
+| 2 | 13.95 s | 0.30 s | 634 KiB | 0.64 s | < 0.01 s | 223 KiB |
+| 4 | 22.84 s | 0.50 s | 958 KiB | 0.73 s | < 0.01 s | 224 KiB |
+
+A committed partial costs about twice the public one of section 15 (the Poseidon2 rows and the wider trace). The
+outcome proof is small and fast because its trace has only a few hundred rows; its size is mostly the FRI queries.
+Gas is priced per input byte (32 gas a byte plus 4 million), as the partial-proof precompile. The four-validator
+run (section 18) measures both on chain.
+
+### 20.4 Limits and open points
+
+- The outcome needs every set's partial: a missing trustee set still fails the election, as in section 14.
+- A trustee who refuses to seal its opening to the others, or seals garbage, blocks the outcome proof while its
+  commitment stands. Its opening can be checked against its commitment by the other trustees, so it is caught, but
+  the contract cannot tell; a complaint like section 17's for openings is further work.
+- The outcome proof accepts decryption noise below `2^42`, inside the 43-bit budget of sections 13.5 and 14, so an
+  honest sum always fits and a total cannot be moved by a whole vote (`Δ` is far larger).
 
