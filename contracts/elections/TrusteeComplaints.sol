@@ -112,7 +112,7 @@ contract TrusteeComplaints is ERC2771Context {
         c.m = trustees.length;
         c.k = e.thresholdOf(electionId);
         c.dealer = dealer;
-        if (e.statusOf(electionId) != EncryptedElection.Status.Active) revert NotActive();
+        if (e.getElection(electionId).status != EncryptedElection.Status.Active) revert NotActive();
         // before the complainer confirms the key: once every trustee has confirmed, voting can start
         if (!e.keySharesRegistered(electionId) || e.keyConfirmedBy(electionId, c.complainer)) revert WrongPhase();
         if (c.k >= c.m || dealer >= c.recipient) revert BadComplaint(); // the dealer is the lowest member of its sets

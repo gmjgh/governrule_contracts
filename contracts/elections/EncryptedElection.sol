@@ -135,6 +135,8 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     mapping(uint256 electionId => address) public faultyTrusteeOf;
     /// @notice The AnonymousBallots contract of an anonymous election (zero for a public-weight one).
     mapping(uint256 electionId => address) public anonymousRegistryOf;
+    /// @notice An anonymous election whose totals stay secret: only its proven outcome is public (spec section 20).
+    mapping(uint256 electionId => bool) public hiddenResultOf;
 
     /// A voter may change their ballot, but not without limit: each ballot is tens of kilobytes paid by a relayer.
     uint256 public constant MAX_BALLOTS_PER_VOTER = 8;
@@ -510,6 +512,11 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         address registry = anonymousRegistryOf[electionId];
         if (registry == address(0)) anonymousRegistryOf[electionId] = msg.sender;
         else if (registry != msg.sender) revert WrongScheme();
+        // weight type(uint256).max marks a hidden-result election
+        if (weight == type(uint256).max) {
+            hiddenResultOf[electionId] = true;
+            return;
+        }
         e.castPoints += points;
         e.castWeight += weight;
     }
@@ -580,6 +587,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
     }
 
     function _recordPartial(uint256 electionId, address trustee, uint256 setMask, bytes calldata share) internal {
+        if (hiddenResultOf[electionId]) revert ProofRequired(); // its partials stay committed (AnonymousBallots)
         Election storage e = _elections[electionId];
         _requireDecryptionPhase(e);
         uint256 index = trusteeIndexPlusOne[electionId][trustee];
@@ -619,7 +627,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         address trustee = _msgSender();
         if (!isTrustee[electionId][trustee]) revert NotTrustee();
         if (submittedResultOf[electionId][trustee] != bytes32(0)) revert AlreadyPublished();
-        if (e.partialsPublished != setCountOf[electionId]) revert WrongPhase(); // one partial per set (per trustee for k = m)
+        if (e.partialsPublished != setCountOf[electionId] || hiddenResultOf[electionId]) revert WrongPhase(); // one partial per set (per trustee for k = m)
         uint256 candidates = _candidates[electionId].length;
         bool anon = anonymousRegistryOf[electionId] != address(0);
         // an anonymous election's last total is the turnout in points, at most the registered voters' points
@@ -696,8 +704,23 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         }
         if (best == 0) return _fail(electionId, e, FailReason.NoVotes, totals);
         if (tie) return _fail(electionId, e, FailReason.Tie, totals);
+        _decided(electionId, e, bestIndex, totals);
+    }
+
+    /// @notice AnonymousBallots reports the proven outcome of a hidden-result election (spec section 20): 0 decided
+    /// (with the winner's index), 1 low turnout, 2 tie, 3 no votes. Its totals stay secret.
+    function decideHidden(uint256 electionId, uint8 outcome, uint256 winnerIndex) external {
+        Election storage e = _elections[electionId];
+        if (msg.sender != anonymousRegistryOf[electionId] || !hiddenResultOf[electionId] || outcome > 3) revert WrongScheme();
+        _requireDecryptionPhase(e);
+        uint256[] memory none;
+        if (outcome == 0) return _decided(electionId, e, winnerIndex, none);
+        _fail(electionId, e, outcome == 1 ? FailReason.LowTurnout : outcome == 2 ? FailReason.Tie : FailReason.NoVotes, none);
+    }
+
+    function _decided(uint256 electionId, Election storage e, uint256 winnerIndex, uint256[] memory totals) internal {
         e.status = Status.Decided;
-        e.winner = _candidates[electionId][bestIndex];
+        e.winner = _candidates[electionId][winnerIndex];
         emit ElectionDecided(electionId, e.winner, totals);
         _logHistory(
             keccak256("election.decided"),
@@ -707,7 +730,7 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         );
     }
 
-    function _fail(uint256 electionId, Election storage e, FailReason reason, uint256[] calldata totals) internal {
+    function _fail(uint256 electionId, Election storage e, FailReason reason, uint256[] memory totals) internal {
         e.status = Status.Failed;
         e.failReason = reason;
         emit ElectionFailed(electionId, reason, totals);
@@ -749,9 +772,6 @@ contract EncryptedElection is GovernedUpgradeable, ERC2771ContextUpgradeable, Hi
         return ballot[off + 4:off + 4 + len];
     }
 
-    function statusOf(uint256 electionId) external view returns (Status) {
-        return _elections[electionId].status;
-    }
 
     function getElection(uint256 electionId) external view returns (Election memory) {
         return _elections[electionId];

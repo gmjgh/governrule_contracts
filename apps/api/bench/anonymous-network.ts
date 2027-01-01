@@ -92,7 +92,7 @@ async function main() {
   };
   const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
   const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
-  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Network benchmark (anonymous, proven)", "", []]);
+  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Network benchmark (anonymous, proven)", "", [], false]);
   const id = BigInt((await get("/encrypted-elections")).items[0].id);
   await send(ADMIN, "publishPublicKey", [id, hex(publicKey)]);
   for (const data of client.storePublicKeyCalldatas(id, hex(publicKey))) {

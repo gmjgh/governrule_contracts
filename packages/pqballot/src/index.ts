@@ -9,3 +9,4 @@ export { thresholdSets, assignSets, setDealer, dealSetKeys, thresholdPublicKey, 
 export { newChannelKeys, channelKeysFromSeed, contextBytes, sealKeyBundle, openKeyBundle, bundleHasShares, CHANNEL_KEY_BYTES, type ChannelKeys, type BundleContext } from "./channel.js";
 export { judgeDealing, complaintSets, MalformedComplaintError, KEM_CIPHERTEXT_BYTES, type DealingComplaint, type DealingVerdict } from "./complaint.js";
 export { anonymousSeedFromSignature, anonymousSeedTypedData, newAnonymousSeed, anonymousLeaf, anonymousNullifier, classRoot, encodeStatement, castAnonymousBallot, verifyAnonymousBallotProof, decryptAnonymousResult, ANON_TREE_DEPTH, MAX_WEIGHT_CLASSES, type AnonymousStatement } from "./anon.js";
+export { proveHiddenPartial, verifyHiddenPartialProof, proveOutcome, verifyOutcomeProof, sealOpenings, openSealedOpening, outcomeBytes, outcomeFromBytes, type Outcome, type Opening, type HiddenPartial, type OutcomeProof } from "./hidden.js";

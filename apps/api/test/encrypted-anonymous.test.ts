@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createWalletClient, createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { AnonymousBallotsAbi, EncryptedElectionAbi, University, UniversitasClient, type Deployment } from "@universitas/sdk";
-import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, anonymousNullifier, castAnonymousBallot, getScheme, hex, fromHex, initStark, provePartialDecryption } from "@universitas/pqballot";
+import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, anonymousNullifier, castAnonymousBallot, getScheme, hex, fromHex, initStark, newChannelKeys, openSealedOpening, outcomeBytes, proveHiddenPartial, proveOutcome, provePartialDecryption, sealOpenings, type Opening } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 import deployment from "../../../deployments/31337.json" with { type: "json" };
@@ -69,7 +69,7 @@ suite("anonymous weighted election on devnet", () => {
     };
     const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
     const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
-    await send(ADMIN, anonAddress, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Rector election with secret weights (demo)", "", [250_000, 100_000, 75_000]]);
+    await send(ADMIN, anonAddress, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Rector election with secret weights (demo)", "", [250_000, 100_000, 75_000], false]);
     const id = Number((await get("/encrypted-elections")).items[0].id);
     expect((await get(`/encrypted-elections/${id}`)).anonymous).toBe(true);
     await ee(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
@@ -153,5 +153,87 @@ suite("anonymous weighted election on devnet", () => {
     expect(after.status).toBe("Decided");
     expect(after.winner.toLowerCase()).toBe(candidates[1]);
     expect((await get(`/encrypted-elections/${id}/verify`)).matchesRecorded).toBe(true);
+  }, 300_000);
+
+  it("decides a hidden-result election from the outcome alone", async () => {
+    const scheme = getScheme(SCHEME);
+    const anonAddress = (deployment as { anonymousBallots: string }).anonymousBallots as Hex;
+    const setup = scheme.newSetup();
+    const shares = TRUSTEE_KEYS.map(() => scheme.keygenShare(setup, 3));
+    const publicKey = scheme.combinePublicShares(shares.map((s) => s.public));
+    const block = await pub.getBlock();
+    const start = BigInt(block.timestamp) + 600n;
+    const config = {
+      electorate: deployment.orgStructure, contextId: University.units.university, schemeId: keccak256(new TextEncoder().encode(SCHEME)),
+      publicKeyHash: keccak256(publicKey), start, votingDuration: 86_400n, decryptionDuration: 86_400n, turnoutBps: 5000, precision: 1_000_000, threshold: 0,
+    };
+    const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
+    const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
+    await send(ADMIN, anonAddress, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Rector election with a hidden result (demo)", "", [250_000, 100_000, 75_000], true]);
+    const id = Number((await get("/encrypted-elections")).items[0].id);
+    const info = await get(`/encrypted-elections/${id}`);
+    expect(info.hiddenResult).toBe(true);
+    await ee(ADMIN, "publishPublicKey", [BigInt(id), hex(publicKey)]);
+    await ee(ADMIN, "registerKeyShares", [BigInt(id), [0n, 1n], shares.map((s) => keccak256(s.public))]);
+    const seeds = new Map<string, Uint8Array>();
+    for (const v of VOTERS) {
+      const voter = privateKeyToAccount(v.key);
+      const seed = anonymousSeedFromSignature(await voter.signTypedData(anonymousSeedTypedData(deployment.chainId, anonAddress, BigInt(id))), BigInt(id));
+      seeds.set(voter.address, seed);
+      const typed = await (await post("/typed-data/anonymous-registration", { electionId: id, voter: voter.address, leaf: anonymousLeaf(seed) })).json() as any;
+      const m = typed.message;
+      const sig = await voter.signTypedData({ domain: typed.domain, types: typed.types, primaryType: "ForwardRequest", message: { ...m, value: BigInt(m.value), gas: BigInt(m.gas), nonce: BigInt(m.nonce), deadline: Number(m.deadline) } });
+      expect((await post("/relay/forward", { request: m, signature: sig })).status).toBe(200);
+    }
+    for (const k of TRUSTEE_KEYS) await ee(k, "confirmPublicKey", [BigInt(id), keccak256(publicKey)]);
+    await rpcCall("evm_increaseTime", [700]);
+    await rpcCall("evm_mine");
+    const key = fromHex((await get(`/encrypted-elections/${id}/public-key`)).publicKey);
+    for (const v of VOTERS) {
+      const seed = seeds.get(privateKeyToAccount(v.key).address)!;
+      const all: string[][] = (await get(`/encrypted-elections/${id}/anonymous/leaves`)).classes;
+      const mine = anonymousLeaf(seed).toLowerCase();
+      const classIndex = all.findIndex((l) => l.some((x) => x.toLowerCase() === mine));
+      const s = (await get(`/encrypted-elections/${id}/anonymous/ballot-statement/${anonymousNullifier(seed, BigInt(id))}`)).statement;
+      const b = castAnonymousBallot(SCHEME, key, v.choice, BigInt(id), seed, classIndex, all[classIndex], { roots: s.roots, points: s.points.map(BigInt), candidates: s.candidates, seq: s.seq });
+      expect((await post("/relay/anonymous-ballot", { electionId: id, ballot: hex(b.ballot), nullifier: b.nullifier, proof: hex(b.proof) })).status).toBe(200);
+    }
+    await rpcCall("evm_increaseTime", [86_400 + 10]);
+    await rpcCall("evm_mine");
+
+    // trustees commit to their partials and seal each opening to the other trustee; nothing readable is published
+    const client = new UniversitasClient({ rpcUrl: rpc!, deployment: deployment as unknown as Deployment });
+    const sum = fromHex((await client.encryptedElectionSum(BigInt(id))).sum);
+    for (const k of TRUSTEE_KEYS) await ee(k, "commitEncryptedSum", [BigInt(id), keccak256(sum)]);
+    const channel = TRUSTEE_KEYS.map(() => newChannelKeys());
+    const ctx = { chainId: BigInt(deployment.chainId), contract: anonAddress, electionId: BigInt(id) };
+    const mine: Opening[] = [];
+    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+      const h = proveHiddenPartial(SCHEME, shares[i].secret, shares[i].public, sum, scheme.partialDecrypt(shares[i].secret, sum), BigInt(id), trustees[i], i);
+      mine.push(h.opening);
+      const sealed = sealOpenings(h.opening, channel.map((c) => c.encapsulationKey), i, ctx);
+      await send(TRUSTEE_KEYS[i], anonAddress, AnonymousBallotsAbi, "publishHiddenPartial", [BigInt(id), 0n, hex(h.commitments), hex(shares[i].public), hex(sum), hex(h.proof), hex(sealed)]);
+    }
+    const partials = await client.hiddenPartials(BigInt(id));
+    expect(partials.map((p) => p.keyId)).toEqual([0, 1]);
+    // each trustee opens the other's opening and proves the outcome
+    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+      const openings = partials.map((p, j) => (j === i ? mine[i] : openSealedOpening(channel[i].decapsulationKey, fromHex(p.sealedOpenings), j, i, ctx)));
+      const e = await client.encryptedElection(BigInt(id));
+      const r = proveOutcome(SCHEME, sum, openings, BigInt(id), e.castPoints, Number(e.precision), e.turnoutBps);
+      // candidate 1: academic 2 and staff (350,000) beat candidate 0: academic 1 and the student (325,000)
+      expect(r.outcome).toEqual({ kind: "decided", winner: 1 });
+      expect(hex(r.statement)).toBe((await client.hiddenOutcomeStatement(BigInt(id), hex(outcomeBytes(r.outcome)))).toLowerCase());
+      await send(TRUSTEE_KEYS[i], anonAddress, AnonymousBallotsAbi, "submitHiddenOutcome", [BigInt(id), hex(outcomeBytes(r.outcome)), hex(sum), hex(r.proof)]);
+    }
+    const after = await get(`/encrypted-elections/${id}`);
+    expect(after.status).toBe("Decided");
+    expect(after.winner.toLowerCase()).toBe(candidates[1]);
+    expect(after.totals).toEqual([]);
+    const check = await get(`/encrypted-elections/${id}/verify`);
+    expect(check.problems).toEqual([]);
+    expect(check.checksPassed).toBe(true);
+    expect(check.outcome).toEqual({ kind: "decided", winner: 1 });
+    expect(check.totals).toBeUndefined();
   }, 300_000);
 });

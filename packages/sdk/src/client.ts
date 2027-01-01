@@ -27,7 +27,7 @@ import {
   TrusteeComplaintsAbi,
   AnonymousBallotsAbi,
 } from "./abis/index.js";
-import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot, judgeDealing as pqJudgeDealing, complaintSets as pqComplaintSets, verifyAnonymousBallotProof as pqVerifyAnonymousBallotProof, decryptAnonymousResult as pqDecryptAnonymousResult, type AnonymousStatement } from "@universitas/pqballot";
+import { encryptedSum as pqEncryptedSum, decryptResult as pqDecryptResult, fromHex as pqFromHex, hex as pqHex, getScheme as pqGetScheme, supportsProofs as pqSupportsProofs, starkReady as pqStarkReady, verifyBallotProof as pqVerifyBallotProof, verifyPartialProof as pqVerifyPartialProof, checkBallot as pqCheckBallot, judgeDealing as pqJudgeDealing, complaintSets as pqComplaintSets, verifyAnonymousBallotProof as pqVerifyAnonymousBallotProof, verifyHiddenPartialProof as pqVerifyHiddenPartialProof, verifyOutcomeProof as pqVerifyOutcomeProof, outcomeFromBytes as pqOutcomeFromBytes, decryptAnonymousResult as pqDecryptAnonymousResult, type AnonymousStatement } from "@universitas/pqballot";
 import { id, University } from "./ids.js";
 import type { Deployment } from "./deployment.js";
 
@@ -493,6 +493,102 @@ export class UniversitasClient {
        * registered voters, and the last total is the turnout in points.
        */
       anonymous: anonymousRegistry !== ZERO,
+      /** Hidden result (spec section 20): only the outcome is published, never the totals. */
+      hiddenResult: await this.read<boolean>(ee, EncryptedElectionAbi, "hiddenResultOf", [electionId]).catch(() => false),
+    };
+  }
+
+  // ---------------------------------------------------------------- hidden results (spec section 20)
+
+  /**
+   * The committed partial decryptions, in the order the outcome proof takes them: each one's key id (the trustee
+   * index, or the set's mask in a k-of-m election), who published it, its commitments and the openings it sealed to
+   * the other trustees; without an on-chain verifier also the key share and proof from the log.
+   */
+  async hiddenPartials(electionId: bigint) {
+    const a = this.requireAnonymous();
+    const from = BigInt(this.deployment.deployedAtBlock);
+    type Log = { args: Record<string, any> };
+    const [[keyIds, commitments], committed, proofs] = (await Promise.all([
+      this.read<[bigint[], Hex[]]>(a, AnonymousBallotsAbi, "hiddenPartialsOf", [electionId]),
+      this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "HiddenPartialCommitted", args: { electionId }, fromBlock: from } as never),
+      this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "HiddenPartialProof", args: { electionId }, fromBlock: from } as never),
+    ])) as unknown as [[bigint[], Hex[]], Log[], Log[]];
+    return keyIds.map((keyId, i) => {
+      const c = committed.find((l) => BigInt(l.args.keyId) === keyId);
+      const p = proofs.find((l) => BigInt(l.args.keyId) === keyId);
+      return {
+        keyId: Number(keyId),
+        trustee: (c?.args.trustee ?? ZERO) as Address,
+        commitments: commitments[i],
+        sealedOpenings: (c?.args.sealedOpenings ?? "0x") as Hex,
+        keyShare: (p?.args.keyShare ?? null) as Hex | null,
+        proof: (p?.args.proof ?? null) as Hex | null,
+      };
+    });
+  }
+
+  /** What an outcome proof for `outcome` (3 bytes) is checked against now. */
+  async hiddenOutcomeStatement(electionId: bigint, outcome: Hex) {
+    return this.read<Hex>(this.requireAnonymous(), AnonymousBallotsAbi, "outcomeStatementOf", [electionId, outcome]);
+  }
+
+  /** calldata for AnonymousBallots.publishHiddenPartial */
+  publishHiddenPartialCalldata(electionId: bigint, setMask: bigint, commitments: Hex, keyShare: Hex, encryptedSum: Hex, proof: Hex, sealedOpenings: Hex) {
+    return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "publishHiddenPartial", args: [electionId, setMask, commitments, keyShare, encryptedSum, proof, sealedOpenings] });
+  }
+
+  /** calldata for AnonymousBallots.submitHiddenOutcome */
+  submitHiddenOutcomeCalldata(electionId: bigint, outcome: Hex, encryptedSum: Hex, proof: Hex) {
+    return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "submitHiddenOutcome", args: [electionId, outcome, encryptedSum, proof] });
+  }
+
+  /**
+   * Checks a hidden result from the chain alone: the sum from the log, each committed partial's proof (unless the
+   * contract checked them) and every submitted outcome proof. Nobody learns a total, the checker included.
+   */
+  async verifyHiddenResult(electionId: bigint) {
+    const e = await this.encryptedElection(electionId);
+    const s = await this.encryptedElectionSum(electionId);
+    const partials = await this.hiddenPartials(electionId);
+    const agreed = await this.read<Hex>(this.deployment.encryptedElections, EncryptedElectionAbi, "agreedSumHash", [electionId]);
+    const { keccak256 } = await import("viem");
+    const sumMatchesCommitment = agreed === keccak256(s.sum as Hex);
+    if (partials.length !== e.trusteeSets) return { complete: false, hidden: true, partials: partials.length, needed: e.trusteeSets };
+    if (!pqStarkReady()) throw new Error("load the proof module (initStark) to check a hidden result");
+    const sum = pqFromHex(s.sum);
+    const problems: string[] = [];
+    if (!s.onChainVerifier) {
+      const registered = await Promise.all(partials.map((p) => this.read<Hex>(this.deployment.encryptedElections, EncryptedElectionAbi, "keyShareHashOf", [electionId, BigInt(p.keyId)])));
+      partials.forEach((p, i) => {
+        if (!p.proof || !p.keyShare) return problems.push(`partial ${p.keyId}: no proof in the log`);
+        if (keccak256(p.keyShare) !== registered[i]) return problems.push(`partial ${p.keyId}: not the registered key share`);
+        const why = pqVerifyHiddenPartialProof(e.scheme.name, pqFromHex(p.keyShare), sum, pqFromHex(p.commitments), pqFromHex(p.proof), electionId, p.trustee, p.keyId);
+        if (why) problems.push(`partial ${p.keyId}: ${why}`);
+      });
+    }
+    const a = this.requireAnonymous();
+    const submitted = (await this.publicClient.getContractEvents({ address: a, abi: AnonymousBallotsAbi, eventName: "HiddenOutcomeSubmitted", args: { electionId }, fromBlock: BigInt(this.deployment.deployedAtBlock) } as never)) as unknown as { args: Record<string, any> }[];
+    const outcomes = [];
+    for (const l of submitted) {
+      const statement = await this.hiddenOutcomeStatement(electionId, l.args.outcome as Hex);
+      const why = pqVerifyOutcomeProof(e.scheme.name, sum, pqFromHex(statement), pqFromHex(l.args.proof as Hex), electionId);
+      outcomes.push({ sender: l.args.sender as Address, outcome: pqOutcomeFromBytes(pqFromHex(l.args.outcome as Hex)), proven: why === null, problem: why });
+    }
+    const proven = outcomes.filter((o) => o.proven);
+    const agree = proven.every((o) => JSON.stringify(o.outcome) === JSON.stringify(proven[0].outcome));
+    if (!agree) problems.push("proven outcomes disagree");
+    return {
+      complete: true,
+      hidden: true,
+      outcome: proven[0]?.outcome ?? null,
+      outcomes,
+      checksPassed: problems.length === 0 && sumMatchesCommitment && proven.length > 0 && agree,
+      problems,
+      status: e.status,
+      winner: e.winner,
+      sumMatchesCommitment,
+      excludedBallots: s.excluded,
     };
   }
 
@@ -910,6 +1006,7 @@ export class UniversitasClient {
 
   /** Recomputes the result from the public ballots and partial decryptions and compares it with what was recorded. */
   async verifyEncryptedResult(electionId: bigint) {
+    if ((await this.encryptedElection(electionId)).hiddenResult) return this.verifyHiddenResult(electionId);
     const [e, s, partialLogs, setPartialLogs, agreed] = await Promise.all([
       this.encryptedElection(electionId),
       this.encryptedElectionSum(electionId),

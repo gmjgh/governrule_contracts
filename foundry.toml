@@ -14,6 +14,10 @@ remappings = [
   "forge-std/=lib/forge-std/src/",
 ]
 
+# EncryptedElection sits at the EIP-170 size limit; it is compiled for size (fewer optimizer runs) on its own.
+additional_compiler_profiles = [{ name = "size", optimizer_runs = 20 }]
+compilation_restrictions = [{ paths = "contracts/elections/EncryptedElection.sol", optimizer_runs = 20 }]
+
 fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./test/data" }]
 
 [lint]

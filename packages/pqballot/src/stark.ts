@@ -23,6 +23,10 @@ interface Exports {
   stark_anon_root(leaves: number, len: number): number;
   stark_anon_prove(params: number, pk: number, pkLen: number, choice: number, election: bigint, voterSeed: number, cls: number, leaves: number, leavesLen: number, stmt: number, stmtLen: number, seed: number): number;
   stark_anon_verify_chain(params: number, pk: number, pkLen: number, ct: number, ctLen: number, proof: number, proofLen: number, election: bigint, nullifier: number, stmt: number, stmtLen: number, allowDev: number): number;
+  stark_hidden_partial_prove(params: number, secret: number, secretLen: number, key: number, keyLen: number, ct: number, ctLen: number, d: number, dLen: number, election: bigint, trustee: number, keyId: number, seed: number): number;
+  stark_hidden_partial_verify_chain(params: number, key: number, keyLen: number, ct: number, ctLen: number, coms: number, comsLen: number, proof: number, proofLen: number, election: bigint, trustee: number, keyId: number, allowDev: number): number;
+  stark_outcome_prove(params: number, ct: number, ctLen: number, openings: number, openingsLen: number, election: bigint, castPoints: bigint, precision: number, turnoutBps: number, seed: number): number;
+  stark_outcome_verify_chain(params: number, ct: number, ctLen: number, stmt: number, stmtLen: number, proof: number, proofLen: number, election: bigint, allowDev: number): number;
 }
 
 /** @internal Used by anon.ts. */

@@ -5,6 +5,7 @@ import {IBallotVerifier} from "./IBallotVerifier.sol";
 import {IPartialVerifier} from "./IPartialVerifier.sol";
 import {IDealingJudge} from "./IDealingJudge.sol";
 import {IAnonymousBallotVerifier} from "./IAnonymousBallotVerifier.sol";
+import {IHiddenResultVerifier} from "./IHiddenResultVerifier.sol";
 
 /// @notice Verifies Universitas ballot proofs (crates/pqballot-stark) through the chain's ballot-proof precompile.
 /// One verifier per parameter set; the parameters are the 48-byte block the Rust and TypeScript code share.
@@ -23,12 +24,19 @@ import {IAnonymousBallotVerifier} from "./IAnonymousBallotVerifier.sol";
 /// Anonymous ballots go to a fourth precompile (0xBA14): params (48) ++ election id (uint64 BE) ++ nullifier (32) ++
 /// number of key chunks (1 byte) ++ the chunk addresses ++ uint16 BE statement length ++ statement ++ uint32 BE
 /// ciphertext length ++ ciphertext ++ proof. Output: 32 bytes, 1 if the proof is valid.
-contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge, IAnonymousBallotVerifier {
+///
+/// Hidden results (spec section 20) use two more: committed partial decryptions (0xBA16): params (48) ++ election id
+/// (uint64 BE) ++ trustee (20) ++ key id (uint32 BE) ++ for the key share, the sum and the commitments each a uint32
+/// BE length and the bytes ++ proof; and outcomes (0xBA17): params (48) ++ election id (uint64 BE) ++ for the sum and
+/// the statement each a uint32 BE length and the bytes ++ proof. Both output 32 bytes, 1 if the proof is valid.
+contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge, IAnonymousBallotVerifier, IHiddenResultVerifier {
     /// Address of the precompile in the Universitas Besu fork.
     address public constant BALLOT_PROOF_PRECOMPILE = address(0xBA11);
     address public constant PARTIAL_PROOF_PRECOMPILE = address(0xBA12);
     address public constant DEALING_JUDGE_PRECOMPILE = address(0xBA13);
     address public constant ANONYMOUS_BALLOT_PRECOMPILE = address(0xBA14);
+    address public constant HIDDEN_PARTIAL_PRECOMPILE = address(0xBA16);
+    address public constant OUTCOME_PRECOMPILE = address(0xBA17);
     uint256 public constant MAX_KEY_CHUNKS = 96;
 
     bytes public params;
@@ -36,6 +44,8 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
     address public immutable partialPrecompile;
     address public immutable dealingPrecompile;
     address public immutable anonymousPrecompile;
+    address public immutable hiddenPartialPrecompile;
+    address public immutable outcomePrecompile;
 
     error BadParams();
 
@@ -48,6 +58,9 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
         partialPrecompile = precompile_ == address(0) ? PARTIAL_PROOF_PRECOMPILE : address(uint160(precompile_) + 1);
         dealingPrecompile = precompile_ == address(0) ? DEALING_JUDGE_PRECOMPILE : address(uint160(precompile_) + 2);
         anonymousPrecompile = precompile_ == address(0) ? ANONYMOUS_BALLOT_PRECOMPILE : address(uint160(precompile_) + 3);
+        // +4 is the Poseidon2 precompile (0xBA15), which AnonymousBallots calls directly
+        hiddenPartialPrecompile = precompile_ == address(0) ? HIDDEN_PARTIAL_PRECOMPILE : address(uint160(precompile_) + 5);
+        outcomePrecompile = precompile_ == address(0) ? OUTCOME_PRECOMPILE : address(uint160(precompile_) + 6);
     }
 
     function supportsDealingJudge() external pure returns (bool) {
@@ -121,6 +134,51 @@ contract StarkBallotVerifier is IBallotVerifier, IPartialVerifier, IDealingJudge
             proof
         );
         (bool ok, bytes memory out) = anonymousPrecompile.staticcall(input);
+        return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
+    }
+
+    function verifyHiddenPartial(
+        uint256 electionId,
+        address trustee,
+        uint32 keyId,
+        bytes calldata keyShare,
+        bytes calldata encryptedSum,
+        bytes calldata commitments,
+        bytes calldata proof
+    ) external view returns (bool) {
+        if (
+            electionId > type(uint64).max || keyShare.length > type(uint32).max || encryptedSum.length > type(uint32).max
+                || commitments.length > type(uint32).max
+        ) return false;
+        bytes memory input = abi.encodePacked(
+            params,
+            uint64(electionId),
+            trustee,
+            keyId,
+            uint32(keyShare.length),
+            keyShare,
+            uint32(encryptedSum.length),
+            encryptedSum,
+            uint32(commitments.length),
+            commitments,
+            proof
+        );
+        (bool ok, bytes memory out) = hiddenPartialPrecompile.staticcall(input);
+        return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
+    }
+
+    function verifyOutcome(uint256 electionId, bytes calldata encryptedSum, bytes calldata statement, bytes calldata proof)
+        external
+        view
+        returns (bool)
+    {
+        if (electionId > type(uint64).max || encryptedSum.length > type(uint32).max || statement.length > type(uint32).max) {
+            return false;
+        }
+        bytes memory input = abi.encodePacked(
+            params, uint64(electionId), uint32(encryptedSum.length), encryptedSum, uint32(statement.length), statement, proof
+        );
+        (bool ok, bytes memory out) = outcomePrecompile.staticcall(input);
         return ok && out.length == 32 && abi.decode(out, (uint256)) == 1;
     }
 

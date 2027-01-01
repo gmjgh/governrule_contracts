@@ -5,6 +5,7 @@ import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol"
 import {EncryptedElection} from "./EncryptedElection.sol";
 import {CryptoSchemeRegistry} from "../crypto/CryptoSchemeRegistry.sol";
 import {IAnonymousBallotVerifier} from "../crypto/IAnonymousBallotVerifier.sol";
+import {IHiddenResultVerifier} from "../crypto/IHiddenResultVerifier.sol";
 import {Poseidon2Goldilocks} from "../libraries/Poseidon2Goldilocks.sol";
 
 /// @title AnonymousBallots
@@ -49,6 +50,12 @@ contract AnonymousBallots is ERC2771Context {
     mapping(uint256 electionId => mapping(bytes32 nullifier => uint256)) public ballotsCastWith;
     mapping(uint256 electionId => uint256) public nullifierCount;
     mapping(uint256 electionId => bool) public fixedClasses;
+    /// Hidden results (spec section 20): each published partial decryption's commitments by key id (trustee index, or
+    /// set mask), the key ids in publication order, and, without an on-chain verifier, the trustees' outcomes.
+    mapping(uint256 electionId => mapping(uint256 keyId => bytes)) private _hiddenCommitments;
+    mapping(uint256 electionId => uint256[]) private _hiddenKeyIds;
+    mapping(uint256 electionId => mapping(address trustee => bool)) public outcomeSubmittedBy;
+    mapping(uint256 electionId => mapping(bytes32 outcomeHash => uint256)) public outcomeVotes;
 
     event AnonymousElectionCreated(uint256 indexed electionId, address indexed organiser);
     /// @notice A registration: with the earlier ones of the same class, enough to rebuild that class's tree.
@@ -58,6 +65,14 @@ contract AnonymousBallots is ERC2771Context {
     event AnonymousBallotCast(uint256 indexed electionId, bytes32 indexed nullifier, bytes32 ballotHash, bytes ballot);
     /// @notice On a chain without the anonymous-ballot precompile the proof goes into the log; the tally checks it.
     event AnonymousBallotProof(uint256 indexed electionId, bytes32 indexed nullifier, bytes32 ballotHash, bytes proof);
+    /// @notice A committed partial decryption; `sealedOpenings` carries the opening (d and the salts) sealed to the
+    /// other trustees' channel keys, so that any of them can prove the outcome.
+    event HiddenPartialCommitted(
+        uint256 indexed electionId, address indexed trustee, uint256 indexed keyId, bytes commitments, bytes sealedOpenings
+    );
+    /// @notice Without an on-chain verifier the proofs go into the log, with the key share they are checked against.
+    event HiddenPartialProof(uint256 indexed electionId, uint256 indexed keyId, bytes keyShare, bytes proof);
+    event HiddenOutcomeSubmitted(uint256 indexed electionId, address indexed sender, bytes outcome, bytes proof);
 
     error NotOrganiser();
     error InvalidConfig();
@@ -75,6 +90,15 @@ contract AnonymousBallots is ERC2771Context {
     error InvalidProof();
     error TooManyBallots();
     error NoClassForPoints();
+    error NotHidden();
+    error NotTrustee();
+    error NotInSet();
+    error SumNotAgreed();
+    error WrongSum();
+    error WrongKeyShare();
+    error AlreadyPublished();
+    error PartialsMissing();
+    error BadOutcome();
 
     constructor(EncryptedElection elections_, address forwarder, address poseidon2_) ERC2771Context(forwarder) {
         elections = elections_;
@@ -94,12 +118,14 @@ contract AnonymousBallots is ERC2771Context {
         address[] calldata trustees,
         string calldata title,
         string calldata publicKeyURI,
-        uint32[] calldata classPoints
+        uint32[] calldata classPoints,
+        bool hiddenResult
     ) external returns (uint256 electionId) {
         if (!elections.hasRole(elections.ORGANISER_ROLE(), _msgSender())) revert NotOrganiser();
         if (config.precision > MAX_PRECISION || classPoints.length > MAX_CLASSES) revert InvalidConfig();
         electionId = elections.createElection(config, candidates, trustees, title, publicKeyURI);
         elections.addAnonymousPoints(electionId, 0, 0);
+        if (hiddenResult) elections.addAnonymousPoints(electionId, 0, type(uint256).max); // the totals stay secret
         Tree[] storage classes = _classes[electionId];
         for (uint256 i = 0; i < classPoints.length; ++i) {
             uint256 points = classPoints[i];
@@ -186,6 +212,132 @@ contract AnonymousBallots is ERC2771Context {
         if (ballotHashOf[electionId][nullifier] == bytes32(0)) nullifierCount[electionId] += 1;
         ballotHashOf[electionId][nullifier] = h;
         emit AnonymousBallotCast(electionId, nullifier, h, ballot);
+    }
+
+    // ------------------------------------------------------------------ hidden results (spec section 20)
+
+    /// @notice A trustee's committed partial decryption of the agreed sum (with k-of-m trustees, for one set it
+    /// belongs to): instead of the partial itself, one Poseidon2 commitment per chunk of two slots. With an on-chain
+    /// verifier the proof that they commit to the right partial is checked here.
+    function publishHiddenPartial(
+        uint256 electionId,
+        uint256 setMask,
+        bytes calldata commitments,
+        bytes calldata keyShare,
+        bytes calldata encryptedSum,
+        bytes calldata proof,
+        bytes calldata sealedOpenings
+    ) external {
+        EncryptedElection el = elections;
+        _requireHiddenDecryption(el, electionId);
+        address trustee = _msgSender();
+        uint256 index = el.trusteeIndexPlusOne(electionId, trustee);
+        if (index == 0) revert NotTrustee();
+        uint256 m = el.trusteesOf(electionId).length;
+        uint256 k = el.thresholdOf(electionId);
+        if (el.sumCommitments(electionId) < k) revert SumNotAgreed();
+        if (keccak256(encryptedSum) != el.agreedSumHash(electionId)) revert WrongSum();
+        uint256 keyId;
+        if (k == m) {
+            if (setMask != 0) revert NotInSet();
+            keyId = index - 1;
+        } else {
+            uint256 size;
+            for (uint256 x = setMask; x != 0; x &= x - 1) ++size;
+            if (setMask >> m != 0 || size != m - k + 1 || setMask & (1 << (index - 1)) == 0) revert NotInSet();
+            keyId = setMask;
+        }
+        if (keccak256(keyShare) != el.keyShareHashOf(electionId, keyId)) revert WrongKeyShare();
+        if (_hiddenCommitments[electionId][keyId].length != 0) revert AlreadyPublished();
+        uint256 chunks = (el.candidatesOf(electionId).length + 2) / 2; // candidates and the turnout, two slots a chunk
+        if (commitments.length != 32 * chunks) revert InvalidConfig();
+        address verifier = el.verifierOf(electionId);
+        if (verifier != address(0)) {
+            if (!IHiddenResultVerifier(verifier).verifyHiddenPartial(
+                    electionId, trustee, uint32(keyId), keyShare, encryptedSum, commitments, proof
+                )) revert InvalidProof();
+        } else {
+            emit HiddenPartialProof(electionId, keyId, keyShare, proof);
+        }
+        _hiddenCommitments[electionId][keyId] = commitments;
+        _hiddenKeyIds[electionId].push(keyId);
+        emit HiddenPartialCommitted(electionId, trustee, keyId, commitments, sealedOpenings);
+    }
+
+    /// @notice Decides a hidden-result election from its outcome: `outcome` is [code, a, b] with code 0 decided (a the
+    /// winner's index), 1 low turnout, 2 tie (a < b two of the tied), 3 no votes. With an on-chain verifier anyone may
+    /// submit it with its proof; without one, k trustees must submit the same outcome (the proof goes into the log).
+    function submitHiddenOutcome(uint256 electionId, bytes calldata outcome, bytes calldata encryptedSum, bytes calldata proof)
+        external
+    {
+        EncryptedElection el = elections;
+        EncryptedElection.Election memory e = _requireHiddenDecryption(el, electionId);
+        if (_hiddenKeyIds[electionId].length != el.setCountOf(electionId)) revert PartialsMissing();
+        if (keccak256(encryptedSum) != el.agreedSumHash(electionId)) revert WrongSum();
+        if (outcome.length != 3) revert BadOutcome();
+        uint8 code = uint8(outcome[0]);
+        uint256 a = uint8(outcome[1]);
+        uint256 candidates = el.candidatesOf(electionId).length;
+        bool ok = code == 0 ? a < candidates && outcome[2] == 0
+            : code == 2 ? a < uint8(outcome[2]) && uint8(outcome[2]) < candidates
+            : (code == 1 || code == 3) && a == 0 && outcome[2] == 0;
+        if (!ok) revert BadOutcome();
+        address verifier = el.verifierOf(electionId);
+        emit HiddenOutcomeSubmitted(electionId, _msgSender(), outcome, proof);
+        if (verifier != address(0)) {
+            bytes memory statement = hiddenStatementOf(electionId, outcome, e);
+            if (!IHiddenResultVerifier(verifier).verifyOutcome(electionId, encryptedSum, statement, proof)) {
+                revert InvalidProof();
+            }
+        } else {
+            address trustee = _msgSender();
+            if (el.trusteeIndexPlusOne(electionId, trustee) == 0) revert NotTrustee();
+            if (outcomeSubmittedBy[electionId][trustee]) revert AlreadyPublished();
+            outcomeSubmittedBy[electionId][trustee] = true;
+            if (++outcomeVotes[electionId][keccak256(outcome)] < el.thresholdOf(electionId)) return;
+        }
+        el.decideHidden(electionId, code, a);
+    }
+
+    function _requireHiddenDecryption(EncryptedElection el, uint256 electionId)
+        internal
+        view
+        returns (EncryptedElection.Election memory e)
+    {
+        if (el.anonymousRegistryOf(electionId) != address(this) || !el.hiddenResultOf(electionId)) revert NotHidden();
+        e = el.getElection(electionId);
+        uint256 end = e.config.start + e.config.votingDuration;
+        if (e.status != EncryptedElection.Status.Active || block.timestamp <= end || block.timestamp > end + e.config.decryptionDuration) {
+            revert WrongPhase();
+        }
+    }
+
+    /// @notice The statement an outcome proof is checked against: the outcome, the cast points, precision and
+    /// turnout basis points, then each published partial's key id and commitments, in publication order.
+    function hiddenStatementOf(uint256 electionId, bytes calldata outcome, EncryptedElection.Election memory e)
+        internal
+        view
+        returns (bytes memory s)
+    {
+        uint256[] storage ids = _hiddenKeyIds[electionId];
+        s = abi.encodePacked(outcome, uint64(e.castPoints), e.config.precision, e.config.turnoutBps, uint8(ids.length));
+        for (uint256 i = 0; i < ids.length; ++i) {
+            s = bytes.concat(s, bytes4(uint32(ids[i])), _hiddenCommitments[electionId][ids[i]]);
+        }
+    }
+
+    /// @notice The statement an outcome proof for `outcome` is checked against now.
+    function outcomeStatementOf(uint256 electionId, bytes calldata outcome) external view returns (bytes memory) {
+        return hiddenStatementOf(electionId, outcome, elections.getElection(electionId));
+    }
+
+    /// @notice The published partials' key ids, in order, and each one's commitments.
+    function hiddenPartialsOf(uint256 electionId) external view returns (uint256[] memory keyIds, bytes[] memory commitments) {
+        keyIds = _hiddenKeyIds[electionId];
+        commitments = new bytes[](keyIds.length);
+        for (uint256 i = 0; i < keyIds.length; ++i) {
+            commitments[i] = _hiddenCommitments[electionId][keyIds[i]];
+        }
     }
 
     // ------------------------------------------------------------------ views

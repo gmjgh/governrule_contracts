@@ -6,6 +6,7 @@ import {EncryptedElection} from "../contracts/elections/EncryptedElection.sol";
 import {AnonymousBallots} from "../contracts/elections/AnonymousBallots.sol";
 import {CryptoSchemeRegistry} from "../contracts/crypto/CryptoSchemeRegistry.sol";
 import {StarkBallotVerifier} from "../contracts/crypto/StarkBallotVerifier.sol";
+import {IHiddenResultVerifier} from "../contracts/crypto/IHiddenResultVerifier.sol";
 import {IAnonymousBallotVerifier} from "../contracts/crypto/IAnonymousBallotVerifier.sol";
 import {Poseidon2Goldilocks} from "../contracts/libraries/Poseidon2Goldilocks.sol";
 import {IHierarchyTokenStructureSnapshots} from "../contracts/interfaces/IHierarchyTokenStructureSnapshots.sol";
@@ -39,6 +40,35 @@ contract AnonymousOnlyVerifier is IAnonymousBallotVerifier {
         returns (bool)
     {
         return inner.verifyAnonymousBallot(a, b, c, d, e, f);
+    }
+}
+
+/// Accepts a hidden-result proof that is the hash of everything it is checked against, and delegates ballots.
+contract HiddenTestVerifier is IAnonymousBallotVerifier, IHiddenResultVerifier {
+    StarkBallotVerifier internal immutable inner;
+
+    constructor(StarkBallotVerifier inner_) {
+        inner = inner_;
+    }
+
+    function verifyAnonymousBallot(uint256 a, bytes32 b, address[] calldata c, bytes calldata d, bytes calldata e, bytes calldata f)
+        external
+        view
+        returns (bool)
+    {
+        return inner.verifyAnonymousBallot(a, b, c, d, e, f);
+    }
+
+    function verifyHiddenPartial(uint256 a, address b, uint32 c, bytes calldata d, bytes calldata e, bytes calldata f, bytes calldata proof)
+        external
+        pure
+        returns (bool)
+    {
+        return keccak256(proof) == keccak256(abi.encode(a, b, c, d, e, f));
+    }
+
+    function verifyOutcome(uint256 a, bytes calldata b, bytes calldata c, bytes calldata proof) external pure returns (bool) {
+        return keccak256(proof) == keccak256(abi.encode(a, b, c));
     }
 }
 
@@ -130,7 +160,7 @@ contract AnonymousBallotsTest is UniversityFixture {
             threshold: 0
         });
         vm.prank(admin);
-        id = anon.createAnonymousElection(c, cands, trustees, "Rector election, secret weights", "ipfs://key", new uint32[](0));
+        id = anon.createAnonymousElection(c, cands, trustees, "Rector election, secret weights", "ipfs://key", new uint32[](0), false);
     }
 
     function _leaves() internal view returns (bytes32[] memory) {
@@ -219,7 +249,7 @@ contract AnonymousBallotsTest is UniversityFixture {
             threshold: 0
         });
         vm.prank(admin);
-        uint256 id = fast.createAnonymousElection(c, cands, trustees, "t", "u", new uint32[](0));
+        uint256 id = fast.createAnonymousElection(c, cands, trustees, "t", "u", new uint32[](0), false);
         bytes32[] memory l = _leaves();
         vm.prank(a1);
         fast.register(id, l[0]);
@@ -233,7 +263,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         EncryptedElection.Config memory c;
         vm.prank(a1);
         vm.expectRevert(AnonymousBallots.NotOrganiser.selector);
-        anon.createAnonymousElection(c, cands, trustees, "", "", new uint32[](0));
+        anon.createAnonymousElection(c, cands, trustees, "", "", new uint32[](0), false);
         uint256 id = _create(uint64(vm.getBlockTimestamp() + 1 days));
         AnonymousBallots other = new AnonymousBallots(elections, address(0), address(0));
         bytes32 role = elections.ANONYMOUS_ROLE();
@@ -332,7 +362,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         points[0] = 75_000;
         points[1] = 250_000;
         vm.prank(admin);
-        uint256 id = anon.createAnonymousElection(c, cands, trustees, "fixed", "", points);
+        uint256 id = anon.createAnonymousElection(c, cands, trustees, "fixed", "", points, false);
         assertTrue(anon.fixedClasses(id));
         assertEq(anon.classCount(id), 2);
         (bytes32 root, uint256 size, uint256 p0) = anon.classOf(id, 0);
@@ -344,7 +374,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         twice[1] = 75_000;
         vm.prank(admin);
         vm.expectRevert(AnonymousBallots.InvalidConfig.selector);
-        anon.createAnonymousElection(c, cands, trustees, "twice", "", twice);
+        anon.createAnonymousElection(c, cands, trustees, "twice", "", twice, false);
         _registerFixed(id);
     }
 
@@ -363,6 +393,120 @@ contract AnonymousBallotsTest is UniversityFixture {
             }
         }
         assertTrue(registered && refused, "the 100,000-point class was not declared");
+    }
+
+    // ------------------------------------------------------------------ hidden results
+
+    bytes internal constant SUM = "the encrypted sum";
+    /// one 32-byte commitment per chunk: two chunks (two candidates and the turnout)
+    bytes internal constant COMS = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    function _hidden(bool withVerifier) internal returns (uint256 id) {
+        if (!withVerifier) {
+            vm.prank(admin);
+            schemeId = registry.addScheme("lwe-regev-v1:dev-goldilocks", keccak256("dev"), address(0), "ipfs://dev");
+        } else {
+            address hv = address(new HiddenTestVerifier(verifier));
+            vm.prank(admin);
+            schemeId = registry.addScheme("lwe-regev-v1:n4096-goldilocks-hidden", keccak256("hidden"), hv, "");
+        }
+        EncryptedElection.Config memory c = EncryptedElection.Config({
+            electorate: IHierarchyTokenStructureSnapshots(address(org)),
+            contextId: UNIVERSITY,
+            schemeId: schemeId,
+            publicKeyHash: keccak256(KEY),
+            start: uint64(vm.getBlockTimestamp() + 1 days),
+            votingDuration: 1 days,
+            decryptionDuration: 2 days,
+            turnoutBps: 5000,
+            precision: 1_000_000,
+            threshold: 0
+        });
+        vm.prank(admin);
+        id = anon.createAnonymousElection(c, cands, trustees, "Rector election, hidden result", "", new uint32[](0), true);
+        assertTrue(elections.hiddenResultOf(id));
+        _registerAll(id);
+        uint256[] memory keyIds = new uint256[](2);
+        keyIds[1] = 1;
+        bytes32[] memory hashes = new bytes32[](2);
+        hashes[0] = keccak256("share t1");
+        hashes[1] = keccak256("share t2");
+        vm.prank(admin);
+        elections.registerKeyShares(id, keyIds, hashes);
+        vm.prank(t1);
+        elections.confirmPublicKey(id, keccak256(KEY));
+        vm.prank(t2);
+        elections.confirmPublicKey(id, keccak256(KEY));
+        vm.warp(vm.getBlockTimestamp() + 2 days + 1);
+        vm.prank(t1);
+        elections.commitEncryptedSum(id, keccak256(SUM));
+        vm.prank(t2);
+        elections.commitEncryptedSum(id, keccak256(SUM));
+    }
+
+    function _commit(uint256 id, address trustee, uint32 keyId, bytes memory share) internal {
+        bytes memory proof = abi.encode(id, trustee, keyId, share, SUM, COMS);
+        vm.prank(trustee);
+        anon.publishHiddenPartial(id, 0, COMS, share, SUM, proof, "sealed openings");
+    }
+
+    function test_a_hidden_result_publishes_only_the_outcome() public {
+        uint256 id = _hidden(true);
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.ProofRequired.selector);
+        elections.publishPartialDecryption(id, "a public partial");
+        vm.prank(t1);
+        vm.expectRevert(AnonymousBallots.WrongKeyShare.selector);
+        anon.publishHiddenPartial(id, 0, COMS, "share t2", SUM, "", "");
+        vm.prank(t1);
+        vm.expectRevert(AnonymousBallots.InvalidProof.selector);
+        anon.publishHiddenPartial(id, 0, COMS, "share t1", SUM, "not the proof", "");
+        _commit(id, t1, 0, "share t1");
+        bytes memory outcome = hex"000100"; // candidate 1 wins
+        vm.expectRevert(AnonymousBallots.PartialsMissing.selector);
+        anon.submitHiddenOutcome(id, outcome, SUM, "");
+        _commit(id, t2, 1, "share t2");
+        (uint256[] memory keyIds, bytes[] memory coms) = anon.hiddenPartialsOf(id);
+        assertEq(keyIds.length, 2);
+        assertEq(coms[1], COMS);
+        vm.prank(t1);
+        vm.expectRevert(EncryptedElection.WrongPhase.selector);
+        elections.submitResult(id, _totals(1, 2, 3));
+        bytes memory statement = anon.outcomeStatementOf(id, outcome);
+        // outcome, castPoints, precision, turnoutBps, two partials with their commitments
+        assertEq(statement.length, 3 + 8 + 4 + 2 + 1 + 2 * (4 + 64));
+        vm.expectRevert(AnonymousBallots.BadOutcome.selector);
+        anon.submitHiddenOutcome(id, hex"000200", SUM, ""); // no candidate 2
+        vm.expectRevert(AnonymousBallots.InvalidProof.selector);
+        anon.submitHiddenOutcome(id, hex"000000", SUM, abi.encode(id, SUM, statement)); // proof of another outcome
+        anon.submitHiddenOutcome(id, outcome, SUM, abi.encode(id, SUM, statement)); // anyone may submit a proven one
+        EncryptedElection.Election memory e = elections.getElection(id);
+        assertEq(uint8(e.status), uint8(EncryptedElection.Status.Decided));
+        assertEq(e.winner, cands[1]);
+        assertEq(elections.totalsOf(id).length, 0, "no totals");
+    }
+
+    function test_without_a_verifier_k_trustees_agree_on_the_outcome() public {
+        uint256 id = _hidden(false);
+        vm.expectEmit(true, true, false, true);
+        emit AnonymousBallots.HiddenPartialProof(id, 0, "share t1", "proof t1");
+        vm.prank(t1);
+        anon.publishHiddenPartial(id, 0, COMS, "share t1", SUM, "proof t1", "");
+        vm.prank(t2);
+        anon.publishHiddenPartial(id, 0, COMS, "share t2", SUM, "proof t2", "");
+        vm.expectRevert(AnonymousBallots.NotTrustee.selector);
+        anon.submitHiddenOutcome(id, hex"010000", SUM, "");
+        vm.prank(t1);
+        anon.submitHiddenOutcome(id, hex"010000", SUM, "outcome proof"); // low turnout
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Active));
+        vm.prank(t1);
+        vm.expectRevert(AnonymousBallots.AlreadyPublished.selector);
+        anon.submitHiddenOutcome(id, hex"010000", SUM, "");
+        vm.prank(t2);
+        anon.submitHiddenOutcome(id, hex"010000", SUM, "outcome proof");
+        EncryptedElection.Election memory e = elections.getElection(id);
+        assertEq(uint8(e.status), uint8(EncryptedElection.Status.Failed));
+        assertEq(uint8(e.failReason), uint8(EncryptedElection.FailReason.LowTurnout));
     }
 
     function _decrypt(uint256 id) internal {
@@ -399,7 +543,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         vm.stopPrank();
         vm.prank(t2);
         elections.submitResult(id, _totals(350_000, 250_000, 675_000));
-        assertEq(uint8(elections.statusOf(id)), uint8(EncryptedElection.Status.Decided));
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Decided));
         assertEq(elections.getElection(id).winner, cands[0]);
     }
 
@@ -411,7 +555,7 @@ contract AnonymousBallotsTest is UniversityFixture {
         elections.submitResult(id, _totals(250_000, 100_000, 499_999));
         vm.prank(t2);
         elections.submitResult(id, _totals(250_000, 100_000, 499_999));
-        assertEq(uint8(elections.statusOf(id)), uint8(EncryptedElection.Status.Failed));
+        assertEq(uint8(elections.getElection(id).status), uint8(EncryptedElection.Status.Failed));
         assertEq(uint8(elections.getElection(id).failReason), uint8(EncryptedElection.FailReason.LowTurnout));
     }
 

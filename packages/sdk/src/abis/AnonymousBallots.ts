@@ -335,6 +335,11 @@ export const AnonymousBallotsAbi = [
         "name": "classPoints",
         "type": "uint32[]",
         "internalType": "uint32[]"
+      },
+      {
+        "name": "hiddenResult",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "outputs": [
@@ -374,6 +379,30 @@ export const AnonymousBallotsAbi = [
         "name": "",
         "type": "bool",
         "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hiddenPartialsOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "keyIds",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "commitments",
+        "type": "bytes[]",
+        "internalType": "bytes[]"
       }
     ],
     "stateMutability": "view"
@@ -442,6 +471,78 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "function",
+    "name": "outcomeStatementOf",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "outcome",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "outcomeSubmittedBy",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "trustee",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "outcomeVotes",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "outcomeHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "poseidon2",
     "inputs": [],
     "outputs": [
@@ -452,6 +553,49 @@ export const AnonymousBallotsAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "publishHiddenPartial",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "setMask",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "commitments",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "keyShare",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "encryptedSum",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "sealedOpenings",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -489,6 +633,34 @@ export const AnonymousBallotsAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "submitHiddenOutcome",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "outcome",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "encryptedSum",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -605,6 +777,105 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "event",
+    "name": "HiddenOutcomeSubmitted",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "sender",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "outcome",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HiddenPartialCommitted",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "trustee",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "keyId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "commitments",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      },
+      {
+        "name": "sealedOpenings",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HiddenPartialProof",
+    "inputs": [
+      {
+        "name": "electionId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "keyId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "keyShare",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      },
+      {
+        "name": "proof",
+        "type": "bytes",
+        "indexed": false,
+        "internalType": "bytes"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "VoterRegistered",
     "inputs": [
       {
@@ -648,12 +919,22 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "error",
+    "name": "AlreadyPublished",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "AlreadyRegistered",
     "inputs": []
   },
   {
     "type": "error",
     "name": "BadLeaf",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadOutcome",
     "inputs": []
   },
   {
@@ -693,7 +974,27 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "error",
+    "name": "NotHidden",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotInSet",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NotOrganiser",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotTrustee",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "PartialsMissing",
     "inputs": []
   },
   {
@@ -708,6 +1009,11 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "error",
+    "name": "SumNotAgreed",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "TooManyBallots",
     "inputs": []
   },
@@ -718,12 +1024,22 @@ export const AnonymousBallotsAbi = [
   },
   {
     "type": "error",
+    "name": "WrongKeyShare",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "WrongPhase",
     "inputs": []
   },
   {
     "type": "error",
     "name": "WrongScheme",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "WrongSum",
     "inputs": []
   }
 ] as const;

@@ -52,7 +52,7 @@ export function channelKeysFromSeed(seed: Uint8Array): ChannelKeys {
   return { encapsulationKey: k.publicKey, decapsulationKey: k.secretKey, seed: seed.slice() };
 }
 
-export function contextBytes(ctx: BundleContext): Uint8Array {
+export function contextBytes(ctx: BundleContext, label = "universitas-key-bundle-v1"): Uint8Array {
   const contract = fromHex(ctx.contract);
   if (contract.length !== 20) throw new Error("contract must be a 20-byte address");
   if (ctx.electionId < 0n || ctx.electionId >= 1n << 256n || ctx.chainId < 0n || ctx.chainId >= 1n << 64n) throw new Error("bad election or chain id");
@@ -63,13 +63,13 @@ export function contextBytes(ctx: BundleContext): Uint8Array {
   for (let i = 0; i < 32; i++) out[28 + i] = Number((ctx.electionId >> BigInt(8 * (31 - i))) & 0xffn);
   v.setUint32(60, ctx.dealer >>> 0);
   v.setUint32(64, ctx.recipient >>> 0);
-  return pack([utf8("universitas-key-bundle-v1"), out]);
+  return pack([utf8(label), out]);
 }
 
 /** Encrypts a dealer's bundle (dealSetKeys().bundles[recipient]) to the recipient's encapsulation key. */
-export function sealKeyBundle(encapsulationKey: Uint8Array, bundle: Uint8Array, ctx: BundleContext): Uint8Array {
+export function sealKeyBundle(encapsulationKey: Uint8Array, bundle: Uint8Array, ctx: BundleContext, label?: string): Uint8Array {
   if (encapsulationKey.length !== CHANNEL_KEY_BYTES) throw new Error("not an ML-KEM-768 encapsulation key");
-  const aad = contextBytes(ctx);
+  const aad = contextBytes(ctx, label);
   const { cipherText, sharedSecret } = ml_kem768.encapsulate(encapsulationKey);
   const key = hkdf(sha256, sharedSecret, cipherText, aad, 32);
   const nonce = randomBytes(12);
@@ -80,7 +80,7 @@ export function sealKeyBundle(encapsulationKey: Uint8Array, bundle: Uint8Array, 
 }
 
 /** Opens a sealed bundle with the recipient's decapsulation key. Throws if it was changed or is for another place. */
-export function openKeyBundle(decapsulationKey: Uint8Array, sealedBundle: Uint8Array, ctx: BundleContext): Uint8Array {
+export function openKeyBundle(decapsulationKey: Uint8Array, sealedBundle: Uint8Array, ctx: BundleContext, label?: string): Uint8Array {
   let parts: Uint8Array[];
   try {
     parts = unpack(sealedBundle);
@@ -89,7 +89,7 @@ export function openKeyBundle(decapsulationKey: Uint8Array, sealedBundle: Uint8A
   }
   if (parts.length !== 4 || fromUtf8(parts[0]) !== "UVSB1" || parts[2].length !== 12) throw new Error("not a sealed key bundle");
   const [, cipherText, nonce, sealed] = parts;
-  const aad = contextBytes(ctx);
+  const aad = contextBytes(ctx, label);
   // ML-KEM decapsulation never fails (implicit rejection): a wrong key gives a wrong secret, and GCM then refuses
   const sharedSecret = ml_kem768.decapsulate(cipherText, decapsulationKey);
   const key = hkdf(sha256, sharedSecret, cipherText, aad, 32);
