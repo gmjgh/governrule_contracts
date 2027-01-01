@@ -28,6 +28,45 @@ export const GasExemptionRegistryAbi = [
   },
   {
     "type": "function",
+    "name": "allowanceOf",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "remaining",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "gasPerBlock",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "validFrom",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "validUntil",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "defaults",
     "inputs": [],
     "outputs": [
@@ -119,6 +158,44 @@ export const GasExemptionRegistryAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "grantAllowance",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "gas",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "gasPerBlock",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "validFrom",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "validUntil",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "purpose",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -248,6 +325,49 @@ export const GasExemptionRegistryAbi = [
   },
   {
     "type": "event",
+    "name": "AllowanceGranted",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "gas",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "gasPerBlock",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "validFrom",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "validUntil",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "purpose",
+        "type": "string",
+        "indexed": false,
+        "internalType": "string"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "DefaultsSet",
     "inputs": [
       {
@@ -326,6 +446,11 @@ export const GasExemptionRegistryAbi = [
       }
     ],
     "anonymous": false
+  },
+  {
+    "type": "error",
+    "name": "InvalidAllowance",
+    "inputs": []
   },
   {
     "type": "error",

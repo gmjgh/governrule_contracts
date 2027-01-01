@@ -147,4 +147,37 @@ contract GasExemptionLayoutTest is Test {
         assertEq(uint64(packed >> 72), 0);
         assertEq(uint64(packed >> 136), 2000);
     }
+
+    /// Allowances sit at slot 5 in one word: remaining, gasPerBlock, validFrom, validUntil (64 bits each).
+    function test_allowanceLayoutMatchesClient() public {
+        address governance = makeAddr("governance");
+        GasExemptionRegistry gas = new GasExemptionRegistry(governance, 5_000_000, 50_000_000, 7200);
+        address relayer = 0x1111111111111111111111111111111111111111;
+        vm.warp(1000);
+        vm.prank(governance);
+        gas.grantAllowance(relayer, 200_000_000_000, 60_000_000, 1500, 9000, "rector election");
+        bytes32 slot = keccak256(abi.encode(relayer, uint256(5)));
+        uint256 packed = uint256(vm.load(address(gas), slot));
+        assertEq(uint64(packed), 200_000_000_000);
+        assertEq(uint64(packed >> 64), 60_000_000);
+        assertEq(uint64(packed >> 128), 1500);
+        assertEq(uint64(packed >> 192), 9000);
+        (,,,, bool active) = gas.allowanceOf(relayer);
+        assertFalse(active, "not yet");
+        vm.warp(1500);
+        (,,,, active) = gas.allowanceOf(relayer);
+        assertTrue(active);
+        // the client lowers `remaining` as transactions draw on it
+        vm.store(address(gas), slot, bytes32(packed - 1_000_000));
+        (uint64 remaining,,,,) = gas.allowanceOf(relayer);
+        assertEq(remaining, 200_000_000_000 - 1_000_000);
+        vm.expectRevert();
+        gas.grantAllowance(relayer, 1, 0, 0, 2000, "not by vote");
+        vm.prank(governance);
+        vm.expectRevert(GasExemptionRegistry.InvalidAllowance.selector);
+        gas.grantAllowance(relayer, 1, 0, 3000, 2000, "ends before it starts");
+        vm.prank(governance);
+        gas.grantAllowance(relayer, 0, 0, 0, 0, "revoked");
+        assertEq(uint256(vm.load(address(gas), slot)), 0);
+    }
 }

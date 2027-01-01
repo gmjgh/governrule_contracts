@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { AnonymousBallotsAbi, EncryptedElectionAbi, University, UniversitasClient, parseDeployment, universitasChain } from "@universitas/sdk";
+import { AnonymousBallotsAbi, EncryptedElectionAbi, GasExemptionRegistryAbi, University, UniversitasClient, parseDeployment, universitasChain } from "@universitas/sdk";
 import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, castAnonymousBallot, getScheme, hex, fromHex, initStark, initWasm, provePartialDecryption } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
@@ -18,7 +18,10 @@ const deploymentFile = env("DEPLOYMENT_FILE");
 const deployment = parseDeployment(JSON.parse(readFileSync(deploymentFile, "utf8")));
 const SCHEME = env("SCHEME", "lwe-regev-v1:n4096-goldilocks");
 const ADMIN = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-const RELAYER = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+// RELAYER_KEY: a dedicated relayer for this election, for example one that is not gas-exempt and sends for free
+// only on an allowance granted by vote (GasExemptionRegistry.grantAllowance); the result then shows how much of
+// the allowance the election used.
+const RELAYER = env("RELAYER_KEY", "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a") as Hex;
 const TRUSTEE_KEYS = [
   "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e",
   "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
@@ -59,8 +62,18 @@ const waitUntil = async (timestamp: bigint) => {
   }
 };
 
+const allowance = async () => {
+  const relayer = privateKeyToAccount(RELAYER).address;
+  const [exempt, a] = await Promise.all([
+    pub.readContract({ address: deployment.gasExemptionRegistry, abi: GasExemptionRegistryAbi, functionName: "isExempt", args: [relayer] } as never) as Promise<boolean>,
+    pub.readContract({ address: deployment.gasExemptionRegistry, abi: GasExemptionRegistryAbi, functionName: "allowanceOf", args: [relayer] } as never).catch(() => null) as Promise<readonly [bigint, bigint, bigint, bigint, boolean] | null>,
+  ]);
+  return { relayer, exempt, remaining: a ? Number(a[0]) : null, active: a ? a[4] : null };
+};
+
 async function main() {
   if (!deployment.anonymousBallots) throw new Error("the deployment has no AnonymousBallots contract");
+  const allowanceBefore = await allowance();
   await initWasm();
   await initStark();
   const scheme = getScheme(SCHEME);
@@ -142,9 +155,13 @@ async function main() {
   if (!check.checksPassed) throw new Error(`verification failed: ${JSON.stringify(check)}`);
   for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [id, check.totals.map(BigInt)]);
   const after = await get(`/encrypted-elections/${id}`);
-  const result = { chainId: deployment.chainId, scheme: SCHEME, candidates: 2, classes: st.classes.length, status: after.status, totals: check.totals, registrations, ballots, gas: gasOf };
+  const allowanceAfter = await allowance();
+  const relayerAllowance = allowanceBefore.remaining === null || allowanceAfter.remaining === null ? null : {
+    relayer: allowanceBefore.relayer, exempt: allowanceBefore.exempt, before: allowanceBefore.remaining, after: allowanceAfter.remaining, used: allowanceBefore.remaining - allowanceAfter.remaining,
+  };
+  const result = { chainId: deployment.chainId, scheme: SCHEME, candidates: 2, classes: st.classes.length, status: after.status, totals: check.totals, registrations, ballots, gas: gasOf, relayerAllowance };
   console.log(JSON.stringify(result, null, 2));
-  console.log(`RESULT anonymous ${JSON.stringify({ status: result.status, totals: result.totals, registrationGas: registrations.map((r) => r.gas), ballots })}`);
+  console.log(`RESULT anonymous ${JSON.stringify({ status: result.status, totals: result.totals, registrationGas: registrations.map((r) => r.gas), ballots, relayerAllowance })}`);
   writeFileSync(env("RESULT_FILE", "anonymous-network.json"), JSON.stringify(result, null, 2));
   if (after.status !== "Decided") throw new Error(`election ended ${after.status}`);
 }

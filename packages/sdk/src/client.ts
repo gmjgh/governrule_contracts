@@ -573,6 +573,25 @@ export class UniversitasClient {
     return l ? { leaf: l.args.leaf as Hex, classIndex: Number(l.args.class), index: Number(l.args.index), points: l.args.points as bigint } : null;
   }
 
+  /**
+   * The free gas an election's relayer needs beyond its ordinary quota, to put in a governance proposal that calls
+   * GasExemptionRegistry.grantAllowance (see grantAllowanceCalldata). Measured on the 4-validator network (Dec 31,
+   * 2026): an anonymous ballot about 19.8 million gas, a registration at most 0.7 million, a public-weight proven
+   * ballot about 19.9 million. The margin covers re-votes and estimates.
+   */
+  static electionAllowanceGas(o: { voters: number; anonymous?: boolean; revoteShare?: number; margin?: number }) {
+    const ballot = 20_000_000n;
+    const registration = o.anonymous ? 700_000n : 0n;
+    const ballots = BigInt(Math.ceil(o.voters * (1 + (o.revoteShare ?? 0.1))));
+    const total = ballots * ballot + BigInt(o.voters) * registration;
+    return (total * BigInt(Math.round((o.margin ?? 1.2) * 100))) / 100n;
+  }
+
+  /** Calldata for the governance executor to grant `account` a one-off allowance of free gas (0 gas revokes it). */
+  grantAllowanceCalldata(account: Address, gas: bigint, gasPerBlock: bigint, validFrom: bigint, validUntil: bigint, purpose: string): Hex {
+    return encodeFunctionData({ abi: GasExemptionRegistryAbi, functionName: "grantAllowance", args: [account, gas, gasPerBlock, validFrom, validUntil, purpose] });
+  }
+
   registerAnonymousCalldata(electionId: bigint, leaf: Hex): Hex {
     return encodeFunctionData({ abi: AnonymousBallotsAbi, functionName: "register", args: [electionId, leaf] });
   }
