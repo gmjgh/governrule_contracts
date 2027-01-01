@@ -73,6 +73,24 @@ the chain drew 81,877,416 gas from the allowance (four registrations at a 1.2 mi
 19.3 million each) and left 168,122,584. The election was decided with the same totals; ballots cost 19.7 to 19.8
 million gas and proved in 9.4 to 11.5 s.
 
+## An anonymous election with a hidden result (spec section 20; January 1, 2027, run 53144962948)
+
+The same four voters in three classes, with `hiddenResult = true`, relayed on a fresh allowance of 250 million
+gas by the same relayer that is not gas-exempt. The chain recorded only the outcome: **Decided, candidate 1**, and
+no totals. Both trustees' committed partials and the outcome proof were checked in consensus by precompiles 0xBA16
+and 0xBA17.
+
+| Step | Gas | Proof | Proving (Node.js, WebAssembly) |
+| --- | --- | --- | --- |
+| Committed partial decryption, per trustee | 44.8 and 45.1 million | 633 and 639 KiB | 34.3 and 35.2 s |
+| Outcome proof | 19.3 million | 225 KiB | 0.21 s |
+| Anonymous ballot, each (for comparison) | 19.6 to 19.8 million | 313 to 319 KiB | 11.8 to 13.2 s |
+
+A committed partial costs about the same gas as a public proven one in section 19's run (44.2 million), because
+both are priced by input size; it takes about twice as long to prove. Sealing a trustee's opening to the other
+trustee added 1.2 KiB. The election drew 81.8 million gas from the allowance, the same as the public-result one,
+since the decryption steps were sent by the trustees themselves.
+
 ## Validators stopping
 
 | Situation | Blocks in 30 s |

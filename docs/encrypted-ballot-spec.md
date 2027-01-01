@@ -880,8 +880,10 @@ largest total appears twice.
 
 A committed partial costs about twice the public one of section 15 (the Poseidon2 rows and the wider trace). The
 outcome proof is small and fast because its trace has only a few hundred rows; its size is mostly the FRI queries.
-Gas is priced per input byte (32 gas a byte plus 4 million), as the partial-proof precompile. The four-validator
-run (section 18) measures both on chain.
+Gas is priced per input byte (32 gas a byte plus 4 million), as the partial-proof precompile. On the four-validator
+network (January 1, 2027; docs/network-benchmark.md) a hidden-result election of 4 voters was decided with only the
+outcome recorded: each committed partial cost about 45 million gas and 35 s to prove in WebAssembly, and the
+outcome proof 19.3 million gas and 0.21 s.
 
 ### 20.4 Limits and open points
 
