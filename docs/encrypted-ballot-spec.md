@@ -815,6 +815,7 @@ allowance only when the account's ordinary quota refuses it (or the account is n
 is left in the registry's own storage, so every validator agrees. `UniversitasClient.electionAllowanceGas` sizes
 the grant: 9,200 anonymous voters, 10 % re-votes and a 20 % margin need about 251 billion gas, which is about 84
 minutes of whole 100-million-gas blocks (2,506 blocks at 2 s), or about 2 hours 20 minutes at a 60-million cap per
-block.
+block. On the 4-validator network a relayer with no exemption ran a whole anonymous election on an allowance alone; the
+chain drew 81.9 million gas from it for four registrations and four ballots (`docs/network-benchmark.md`).
 
 

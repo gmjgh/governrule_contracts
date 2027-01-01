@@ -66,6 +66,13 @@ from the chain. At about 20 million gas a ballot, the relayer's quota allows abo
 about 100 per epoch, so a large anonymous election needs its own quota: 9,200 voters would need about 184 billion gas,
 which is about an hour of full 100-million-gas blocks (1,840 blocks at 2 s).
 
+On January 1, 2027 the same election ran again after the sixth review's fixes, relayed this time by an account that
+is **not** gas-exempt and holds only an allowance of 250 million gas granted through
+`GasExemptionRegistry.grantAllowance` (spec section 19.7). Every registration and ballot went through for free:
+the chain drew 81,877,416 gas from the allowance (four registrations at a 1.2 million limit and four ballots at about
+19.3 million each) and left 168,122,584. The election was decided with the same totals; ballots cost 19.7 to 19.8
+million gas and proved in 9.4 to 11.5 s.
+
 ## Validators stopping
 
 | Situation | Blocks in 30 s |
