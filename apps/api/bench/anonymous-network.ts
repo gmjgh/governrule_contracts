@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { AnonymousBallotsAbi, EncryptedElectionAbi, GasExemptionRegistryAbi, University, UniversitasClient, parseDeployment, universitasChain } from "@universitas/sdk";
-import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, castAnonymousBallot, getScheme, hex, fromHex, initStark, initWasm, provePartialDecryption } from "@universitas/pqballot";
+import { anonymousLeaf, anonymousSeedFromSignature, anonymousSeedTypedData, castAnonymousBallot, getScheme, hex, fromHex, initStark, initWasm, newChannelKeys, openSealedOpening, outcomeBytes, proveHiddenPartial, proveOutcome, provePartialDecryption, sealOpenings, type Opening } from "@universitas/pqballot";
 import { loadConfig } from "../src/config.js";
 import { createApp } from "../src/app.js";
 
@@ -17,6 +17,8 @@ const rpc = env("RPC_URL", "http://127.0.0.1:8545");
 const deploymentFile = env("DEPLOYMENT_FILE");
 const deployment = parseDeployment(JSON.parse(readFileSync(deploymentFile, "utf8")));
 const SCHEME = env("SCHEME", "lwe-regev-v1:n4096-goldilocks");
+// HIDDEN=1: a hidden result (spec section 20): the trustees publish committed partials and one outcome proof
+const HIDDEN = env("HIDDEN", "0") === "1";
 const ADMIN = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 // RELAYER_KEY: a dedicated relayer for this election, for example one that is not gas-exempt and sends for free
 // only on an allowance granted by vote (GasExemptionRegistry.grantAllowance); the result then shows how much of
@@ -92,7 +94,7 @@ async function main() {
   };
   const trustees = TRUSTEE_KEYS.map((k) => privateKeyToAccount(k).address);
   const candidates = ["0x00000000000000000000000000000000000000c0", "0x00000000000000000000000000000000000000c1"];
-  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, "Network benchmark (anonymous, proven)", "", [], false]);
+  await sendTo(ADMIN, deployment.anonymousBallots, AnonymousBallotsAbi, "createAnonymousElection", [config, candidates, trustees, HIDDEN ? "Network benchmark (anonymous, hidden result)" : "Network benchmark (anonymous, proven)", "", [], HIDDEN]);
   const id = BigInt((await get("/encrypted-elections")).items[0].id);
   await send(ADMIN, "publishPublicKey", [id, hex(publicKey)]);
   for (const data of client.storePublicKeyCalldatas(id, hex(publicKey))) {
@@ -146,22 +148,53 @@ async function main() {
   await waitUntil(start + votingSeconds);
   const sum = fromHex((await client.encryptedElectionSum(id)).sum);
   for (const k of TRUSTEE_KEYS) await send(k, "commitEncryptedSum", [id, keccak256(sum)]);
-  for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
-    const d = scheme.partialDecrypt(shares[i].secret, sum);
-    const proof = provePartialDecryption(SCHEME, shares[i].secret, shares[i].public, sum, d, id, trustees[i], 0);
-    await send(TRUSTEE_KEYS[i], "publishProvenPartialDecryption", [id, 0n, hex(d), hex(shares[i].public), hex(sum), hex(proof)]);
+  const hidden: Record<string, unknown> = {};
+  let check: any;
+  if (HIDDEN) {
+    const anon = deployment.anonymousBallots as Hex;
+    const channel = TRUSTEE_KEYS.map(() => newChannelKeys());
+    const ctx = { chainId: BigInt(deployment.chainId), contract: anon, electionId: id };
+    const mine: Opening[] = [];
+    const partials = [];
+    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+      const t0 = performance.now();
+      const h = proveHiddenPartial(SCHEME, shares[i].secret, shares[i].public, sum, scheme.partialDecrypt(shares[i].secret, sum), id, trustees[i], i);
+      const proveSeconds = (performance.now() - t0) / 1000;
+      mine.push(h.opening);
+      const sealed = sealOpenings(h.opening, channel.map((c) => c.encapsulationKey), i, ctx);
+      const r = await sendTo(TRUSTEE_KEYS[i], anon, AnonymousBallotsAbi, "publishHiddenPartial", [id, 0n, hex(h.commitments), hex(shares[i].public), hex(sum), hex(h.proof), hex(sealed)]);
+      partials.push({ proveSeconds, gas: Number(r.gasUsed), proofBytes: h.proof.length, sealedBytes: sealed.length });
+    }
+    const listed = await client.hiddenPartials(id);
+    const openings = listed.map((p, j) => (j === 1 ? mine[1] : openSealedOpening(channel[1].decapsulationKey, fromHex(p.sealedOpenings), j, 1, ctx)));
+    const e = await client.encryptedElection(id);
+    const t0 = performance.now();
+    const o = proveOutcome(SCHEME, sum, openings, id, e.castPoints, Number(e.precision), e.turnoutBps);
+    const proveSeconds = (performance.now() - t0) / 1000;
+    // anyone may submit a proven outcome; here the second trustee does
+    const r = await sendTo(TRUSTEE_KEYS[1], anon, AnonymousBallotsAbi, "submitHiddenOutcome", [id, hex(outcomeBytes(o.outcome)), hex(sum), hex(o.proof)]);
+    Object.assign(hidden, { partials, outcome: o.outcome, outcomeProof: { proveSeconds, gas: Number(r.gasUsed), proofBytes: o.proof.length } });
+    check = await get(`/encrypted-elections/${id}/verify`);
+    if (!check.checksPassed) throw new Error(`verification failed: ${JSON.stringify(check)}`);
+    console.log("hidden", hidden);
+  } else {
+    for (let i = 0; i < TRUSTEE_KEYS.length; i++) {
+      const d = scheme.partialDecrypt(shares[i].secret, sum);
+      const proof = provePartialDecryption(SCHEME, shares[i].secret, shares[i].public, sum, d, id, trustees[i], 0);
+      await send(TRUSTEE_KEYS[i], "publishProvenPartialDecryption", [id, 0n, hex(d), hex(shares[i].public), hex(sum), hex(proof)]);
+    }
+    check = await get(`/encrypted-elections/${id}/verify`);
+    if (!check.checksPassed) throw new Error(`verification failed: ${JSON.stringify(check)}`);
+    for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [id, check.totals.map(BigInt)]);
   }
-  const check = await get(`/encrypted-elections/${id}/verify`);
-  if (!check.checksPassed) throw new Error(`verification failed: ${JSON.stringify(check)}`);
-  for (const k of TRUSTEE_KEYS) await send(k, "submitResult", [id, check.totals.map(BigInt)]);
   const after = await get(`/encrypted-elections/${id}`);
   const allowanceAfter = await allowance();
   const relayerAllowance = allowanceBefore.remaining === null || allowanceAfter.remaining === null ? null : {
     relayer: allowanceBefore.relayer, exempt: allowanceBefore.exempt, before: allowanceBefore.remaining, after: allowanceAfter.remaining, used: allowanceBefore.remaining - allowanceAfter.remaining,
   };
-  const result = { chainId: deployment.chainId, scheme: SCHEME, candidates: 2, classes: st.classes.length, status: after.status, totals: check.totals, registrations, ballots, gas: gasOf, relayerAllowance };
+  const result = { chainId: deployment.chainId, scheme: SCHEME, candidates: 2, classes: st.classes.length, status: after.status, winner: after.winner, totals: check.totals ?? null, hidden: HIDDEN ? hidden : null, registrations, ballots, gas: gasOf, relayerAllowance };
   console.log(JSON.stringify(result, null, 2));
-  console.log(`RESULT anonymous ${JSON.stringify({ status: result.status, totals: result.totals, registrationGas: registrations.map((r) => r.gas), ballots, relayerAllowance })}`);
+  console.log(`RESULT ${HIDDEN ? "hidden" : "anonymous"} ${JSON.stringify({ status: result.status, totals: result.totals, hidden: result.hidden, registrationGas: registrations.map((r) => r.gas), ballots, relayerAllowance })}`);
   writeFileSync(env("RESULT_FILE", "anonymous-network.json"), JSON.stringify(result, null, 2));
   if (after.status !== "Decided") throw new Error(`election ended ${after.status}`);
 }
